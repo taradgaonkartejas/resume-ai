@@ -2,6 +2,8 @@ import { http } from "@/api/client";
 import { env } from "@/lib/env";
 import type {
   JobAlertsOut,
+  JobSearchAllQueued,
+  JobWatchOut,
   JobMatchOut,
   JobMatchPatchIn,
   JobProfileOut,
@@ -47,6 +49,24 @@ export const jobService = {
     http.get<JobAlertsOut>(`/job-alerts`, {
       query: since ? { since, limit: String(limit) } : { limit: String(limit) },
     }),
+
+  /** GET /api/job-matches[?status=a,b] — the Jobs screen: every resume's
+   *  matches as one feed, each job once via its best resume. */
+  allMatches: (status?: string[]) =>
+    http.get<JobMatchOut[]>(`/job-matches`, {
+      query: status?.length ? { status: status.join(",") } : undefined,
+    }),
+
+  /** GET /api/job-watch — watch switch state, last finished search, running. */
+  getWatch: () => http.get<JobWatchOut>(`/job-watch`),
+
+  /** PUT /api/job-watch — on/off for every base resume (derives missing
+   *  search profiles first). */
+  setWatch: (enabled: boolean) => http.put<JobWatchOut>(`/job-watch`, { enabled }),
+
+  /** POST /api/job-search — "Refresh now" for every resume. 429 only when
+   *  every resume was searched under a minute ago. */
+  searchAll: () => http.post<JobSearchAllQueued>(`/job-search`),
 
   /** GET /api/job-runs/{id} — polled while queued/running; done carries the
    *  final per-source counts + any source-level degradations. */

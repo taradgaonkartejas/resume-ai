@@ -21,7 +21,7 @@ PY := $(shell \
 
 .PHONY: writer-report writer-report-llm help up down logs ps doctor which-python env env-file env-update db-push db-status db-seed db-reset \
         db-inspect db-sql db-create db-drop migrate migrate-deploy migrate-status \
-        migrate-down test lint run test-live cov env-check models models-probe models-gen models-gen-all critic-report critic-report-llm ats-report ats-report-llm storage-status storage-verify storage-prune storage-prune-dry storage-prune-hard
+        migrate-down test lint run worker scheduler jobs jobs-dedupe-dry jobs-dedupe test-live cov env-check models models-probe models-gen models-gen-all critic-report critic-report-llm ats-report ats-report-llm storage-status storage-verify storage-prune storage-prune-dry storage-prune-hard
 
 help:
 	@echo "Services (docker compose, run from the repo root)"
@@ -56,6 +56,13 @@ help:
 	@echo "  make migrate-down       roll back one revision"
 	@echo ""
 	@echo "  make test / make lint / make run"
+	@echo ""
+	@echo "Job search background processes (need JOB_SEARCH_ENABLED=true)"
+	@echo "  make worker           run queued job searches"
+	@echo "  make scheduler        new-job watcher: queues due sources every 2 min"
+	@echo "  make jobs             worker + scheduler together (Ctrl+C stops both)"
+	@echo "  make jobs-dedupe-dry  list duplicate search profiles per resume"
+	@echo "  make jobs-dedupe      merge them (keeps every shortlist/dismiss)"
 	@echo ""
 	@echo "AI transport (needs UNOROUTER_API_KEY in backend/.env)"
 	@echo "  make models              which models the key can actually call"
@@ -235,3 +242,27 @@ critic-report-llm:
 
 run:
 	$(PY) -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+
+# Job search background processes (docs/jobs). Neither reloads on code
+# changes: after editing app/, stop and start them again.
+worker:
+	$(PY) -m app.worker
+
+scheduler:
+	$(PY) -m app.scheduler
+
+# Both in one terminal; log lines say app.worker / app.scheduler. The trap
+# takes the whole process group down on Ctrl+C so neither is left orphaned.
+jobs:
+	@trap 'kill 0' INT TERM; \
+	$(PY) -m app.scheduler & \
+	$(PY) -m app.worker & \
+	wait
+
+# One search profile per resume (a derive race once left 7 on one resume).
+# Dry run lists them; jobs-dedupe merges, keeping every shortlist/dismiss.
+jobs-dedupe-dry:
+	$(PY) -m app.cli jobs dedupe-profiles
+
+jobs-dedupe:
+	$(PY) -m app.cli jobs dedupe-profiles --force

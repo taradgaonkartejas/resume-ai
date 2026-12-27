@@ -797,6 +797,34 @@ def cmd_storage_status(args) -> int:
     return 0
 
 
+def cmd_jobs_dedupe_profiles(args) -> int:
+    """One search profile per resume. Dry run unless --force."""
+    from app.db import SessionLocal
+    from app.services.job_profile_service import dedupe_profiles
+
+    db = SessionLocal()
+    try:
+        report = dedupe_profiles(db, apply=args.force)
+    finally:
+        db.close()
+    if not report:
+        ok("Every resume has at most one search profile.")
+        return 0
+    for row in report:
+        dim(
+            f"  resume {row['resume_id']}: keep {row['keeper'][:8]}, "
+            f"remove {len(row['removed'])}, {row['decisions']} shortlist/dismiss decision(s) kept"
+        )
+    removed = sum(len(r["removed"]) for r in report)
+    if not args.force:
+        print()
+        warn(f"DRY RUN — would remove {removed} duplicate profile(s) and their untouched matches.")
+        warn("Re-run with --force to apply.")
+        return 0
+    ok(f"Removed {removed} duplicate profile(s); every shortlist/dismiss decision was kept.")
+    return 0
+
+
 def cmd_storage_prune(args) -> int:
     """Delete only what is provably unwanted. Dry run unless --force."""
     scanned = _storage_scan()
@@ -970,6 +998,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--exports", action="store_true", help="also prune exports")
     sp.add_argument("--keep-orphans", action="store_true", help="only prune test fixtures")
     sp.set_defaults(func=cmd_storage_prune)
+
+    jb = sub.add_parser("jobs", help="job search data maintenance").add_subparsers(
+        dest="cmd", required=True
+    )
+    sp = jb.add_parser(
+        "dedupe-profiles",
+        help="merge duplicate search profiles per resume (dry run by default)",
+    )
+    sp.add_argument("--force", action="store_true", help="actually merge and delete")
+    sp.set_defaults(func=cmd_jobs_dedupe_profiles)
 
     mig = sub.add_parser("migrate", help="versioned migrations").add_subparsers(
         dest="cmd", required=True

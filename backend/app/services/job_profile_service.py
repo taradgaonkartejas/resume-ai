@@ -168,7 +168,17 @@ class JobProfileService:
         existing = self.profiles.get_for_resume(user_id, resume_id)
         if existing is not None:
             return existing
-        return self._build(resume_id, user_id)
+        created = self._build(resume_id, user_id)
+        # Check-then-insert races (a double-mounted effect, a double click)
+        # each see "none yet" and each insert — one resume once had 7
+        # profiles. There's no unique index to lean on, so the loser of the
+        # race removes its own fresh, match-less row and returns the winner.
+        winner = self.profiles.get_for_resume(user_id, resume_id)
+        if winner is not None and winner.id != created.id:
+            self.profiles.db.delete(created)
+            self.profiles.db.commit()
+            return winner
+        return created
 
     def regenerate(
         self, profile_id: uuid.UUID, user_id: uuid.UUID, force: bool = False
@@ -274,3 +284,88 @@ def feature_enabled() -> None:
     merely refused, so probing cannot fingerprint the deployment."""
     if not settings.job_search_enabled:
         raise ProfileNotFound("Job search is disabled on this deployment")
+
+
+# ------------------------------------------------------------- cleanup ---
+def dedupe_profiles(db, apply: bool = False) -> list[dict]:
+    """Collapse duplicate profiles (same user + resume) left by the derive
+    race into one. Dry run unless `apply`.
+
+    Keeper, per group: the profile holding the most user decisions
+    (shortlisted/dismissed matches), then hand-edited, then watched, then
+    the most matches, then the oldest. Nothing the user decided is lost:
+      * a loser's non-`new` match moves onto the keeper — copied onto the
+        keeper's row for the same posting if that row is still `new`,
+        re-parented if the keeper has no row for it;
+      * exclude_companies / exclude_keywords are unioned;
+      * the keeper is watched if any duplicate was.
+    Then the losers' remaining (untouched, re-derivable) matches go, and
+    the losers themselves.
+    """
+    from collections import defaultdict
+
+    from sqlalchemy import delete, select
+
+    from app.models import JobMatch
+
+    groups: dict[tuple, list[JobSearchProfile]] = defaultdict(list)
+    for p in db.scalars(
+        select(JobSearchProfile)
+        .where(JobSearchProfile.resume_id.is_not(None))
+        .order_by(JobSearchProfile.created_at.asc(), JobSearchProfile.id.asc())
+    ):
+        groups[(p.user_id, p.resume_id)].append(p)
+
+    report: list[dict] = []
+    for (user_id, resume_id), profiles in groups.items():
+        if len(profiles) < 2:
+            continue
+        matches = {
+            p.id: list(db.scalars(select(JobMatch).where(JobMatch.profile_id == p.id)))
+            for p in profiles
+        }
+
+        def rank(p: JobSearchProfile, _m=matches) -> tuple:
+            decided = sum(1 for m in _m[p.id] if m.status != "new")
+            return (decided, p.is_user_edited, p.is_active, len(_m[p.id]))
+
+        best = max(rank(p) for p in profiles)
+        keeper = next(p for p in profiles if rank(p) == best)  # oldest among ties
+        decisions = sum(1 for p in profiles for m in matches[p.id] if m.status != "new")
+        losers = [p for p in profiles if p.id != keeper.id]
+        moved = 0
+        if apply:
+            keep_by_posting = {m.posting_id: m for m in matches[keeper.id]}
+            for loser in losers:
+                for m in matches[loser.id]:
+                    if m.status == "new":
+                        continue
+                    target = keep_by_posting.get(m.posting_id)
+                    if target is None:
+                        m.profile_id = keeper.id
+                        keep_by_posting[m.posting_id] = m
+                        moved += 1
+                    elif target.status == "new":
+                        target.status = m.status
+                        target.dismissed_reason = m.dismissed_reason
+                        moved += 1
+                for field in ("exclude_companies", "exclude_keywords"):
+                    merged = list(dict.fromkeys([*getattr(keeper, field), *getattr(loser, field)]))
+                    setattr(keeper, field, merged)
+                keeper.is_active = keeper.is_active or loser.is_active
+            db.flush()
+            loser_ids = [p.id for p in losers]
+            db.execute(delete(JobMatch).where(JobMatch.profile_id.in_(loser_ids)))
+            db.execute(delete(JobSearchProfile).where(JobSearchProfile.id.in_(loser_ids)))
+            db.commit()
+        report.append(
+            {
+                "user_id": str(user_id),
+                "resume_id": str(resume_id),
+                "keeper": str(keeper.id),
+                "removed": [str(p.id) for p in losers],
+                "decisions": decisions,
+                "moved": moved,
+            }
+        )
+    return report

@@ -470,25 +470,131 @@ class JobSearchService:
         erase the city the user still lives in. The reason is recorded either
         way, so Part 4's nightly scorer can read it.
         """
+        from sqlalchemy import select
+
         match = self.matches.get(match_id)
         if match is None or match.user_id != user_id:
             raise ProfileNotFound("Match not found")
         profile = self.profiles.get(match.profile_id)
         if profile is None:
             raise ProfileNotFound("Search profile not found")
+        # A decision is about the JOB, not one resume's view of it: the same
+        # posting matched through the user's other resumes gets the same
+        # status, or a dismissed job would resurface via another resume in
+        # the cross-resume feed and the bell.
+        siblings = list(
+            self.matches.db.scalars(
+                select(JobMatch).where(
+                    JobMatch.user_id == user_id,
+                    JobMatch.posting_id == match.posting_id,
+                    JobMatch.id != match.id,
+                )
+            )
+        )
+        reason = ""
         if body.status == "dismissed" and body.dismissed_reason:
-            match.dismissed_reason = body.dismissed_reason
+            reason = body.dismissed_reason
             if body.dismissed_reason == "wrong_company" and match.posting.company_name_raw:
                 name = match.posting.company_name_raw
-                if name not in (profile.exclude_companies or []):
-                    profile.exclude_companies = [*profile.exclude_companies, name]
-                    profile.is_user_edited = True
-        elif body.status != "dismissed":
-            match.dismissed_reason = ""
-        match.status = body.status
+                touched = [profile, *(self.profiles.get(s.profile_id) for s in siblings)]
+                for p in touched:
+                    if p is not None and name not in (p.exclude_companies or []):
+                        p.exclude_companies = [*p.exclude_companies, name]
+                        p.is_user_edited = True
+        for m in (match, *siblings):
+            # A reason-less dismiss keeps whatever reason was recorded.
+            if body.status != "dismissed" or body.dismissed_reason:
+                m.dismissed_reason = reason
+            m.status = body.status
         self.matches.flush()
         self.matches.db.commit()
         return match, profile
+
+    # ------------------------------------------------- cross-resume feed ---
+    def feed_for_user(
+        self, user_id: uuid.UUID, statuses: list[str] | None = None, limit: int = 400
+    ) -> list[tuple[JobMatch, JobSearchProfile, str]]:
+        """Every resume's matches as ONE feed: each posting once, through the
+        resume that scores it best, tagged with that resume's title.
+        Returns (match, profile, resume_title), best score first."""
+        from sqlalchemy import select
+        from sqlalchemy.orm import selectinload
+
+        from app.models import Resume
+
+        rows = self.matches.db.execute(
+            select(JobMatch, JobSearchProfile, Resume.title)
+            .join(JobSearchProfile, JobMatch.profile_id == JobSearchProfile.id)
+            .outerjoin(Resume, Resume.id == JobSearchProfile.resume_id)
+            .where(JobMatch.user_id == user_id)
+            .options(selectinload(JobMatch.posting))
+            .order_by(JobMatch.score.desc(), JobMatch.created_at.desc())
+        ).all()
+        seen: set[uuid.UUID] = set()
+        out: list[tuple[JobMatch, JobSearchProfile, str]] = []
+        for match, profile, title in rows:
+            if match.posting_id in seen:
+                continue
+            seen.add(match.posting_id)
+            if statuses and match.status not in statuses:
+                continue
+            out.append((match, profile, title or ""))
+            if len(out) >= limit:
+                break
+        return out
+
+    # ------------------------------------------------------------ watch ---
+    def watch_state(self, user_id: uuid.UUID) -> dict:
+        """What the Jobs screen header shows: which resumes are watched, when
+        a search last finished, whether one is running now."""
+        from sqlalchemy import func, select
+
+        from app.models import JobRun, Resume
+
+        rows = self.matches.db.execute(
+            select(JobSearchProfile, Resume.title)
+            .outerjoin(Resume, Resume.id == JobSearchProfile.resume_id)
+            .where(JobSearchProfile.user_id == user_id, JobSearchProfile.resume_id.is_not(None))
+            .order_by(JobSearchProfile.created_at.asc())
+        ).all()
+        db = self.matches.db
+        last = db.scalar(
+            select(func.max(JobRun.updated_at)).where(
+                JobRun.user_id == user_id, JobRun.kind == "search", JobRun.status == "done"
+            )
+        )
+        running = db.scalar(
+            select(func.count())
+            .select_from(JobRun)
+            .where(
+                JobRun.user_id == user_id,
+                JobRun.kind == "search",
+                JobRun.status.in_(("queued", "running")),
+            )
+        )
+        profiles = [
+            {
+                "profile_id": str(p.id),
+                "resume_id": str(p.resume_id),
+                "resume_title": title or "",
+                "is_active": bool(p.is_active),
+            }
+            for p, title in rows
+        ]
+        return {
+            "enabled": bool(profiles) and all(p["is_active"] for p in profiles),
+            "profiles": profiles,
+            "last_checked_at": last.replace(tzinfo=last.tzinfo or UTC).isoformat()
+            if last
+            else None,
+            "running": bool(running),
+        }
+
+    def set_watch(self, user_id: uuid.UUID, enabled: bool) -> None:
+        for profile in self.profiles.list_for_user(user_id):
+            if profile.resume_id is not None:
+                profile.is_active = enabled
+        self.profiles.db.commit()
 
     # ------------------------------------------------------ LLM reasoning ---
     def _maybe_llm_reasoning(self, profile: JobSearchProfile, user_id: uuid.UUID) -> None:

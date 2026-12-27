@@ -13,8 +13,9 @@ function queuedChieflyForever(createdAt: string): boolean {
   return Date.now() - created > 60_000;
 }
 import { ApiError } from "@/api/client";
-import { useNav } from "@/app/nav";
+import { useNav, type OpenMatchHandoff } from "@/app/nav";
 import { useAppState } from "@/lib/AppState";
+import { markOpened } from "@/lib/jobAlertsSeen";
 import { useQuery } from "@tanstack/react-query";
 import { JobFeed, JobFeedDetail } from "./JobFeed";
 
@@ -106,6 +107,22 @@ export function JobsPane() {
     !runActive && feedDelta?.fin != null ? Math.max(0, feedDelta.fin - feedDelta.base) : null;
   const [landedDismissedFor, setLandedDismissedFor] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Header-bell handoff: open one match (switching to its resume) once per
+  // navigation — location.key changes on every click, even for the same job.
+  // Same sanctioned render-time adjustment as the run handoff above.
+  const handedMatch =
+    (location.state as { openMatch?: OpenMatchHandoff } | null)?.openMatch ?? null;
+  const [matchHandoffKey, setMatchHandoffKey] = useState<string | null>(null);
+  if (handedMatch && location.key !== matchHandoffKey) {
+    setMatchHandoffKey(location.key);
+    setPickedResumeId(handedMatch.resumeId);
+    setSelectedId(handedMatch.matchId);
+  }
+  // Opening a job counts as seeing it: it leaves the bell.
+  const selectMatch = (id: string | null) => {
+    setSelectedId(id);
+    if (id && activeUserId) markOpened(activeUserId, id);
+  };
 
   const searchError = search.error;
   const throttled = searchError instanceof ApiError && searchError.status === 429;
@@ -311,7 +328,7 @@ export function JobsPane() {
                screens it stacks back (list above detail) gracefully. */
             <div className="grid w-full min-h-0 flex-1 gap-3 xl:mx-auto xl:max-w-[1150px]
               lg:grid-cols-[minmax(340px,400px)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
-              <JobFeed matches={matches} selectedId={selectedId} onSelect={setSelectedId} />
+              <JobFeed matches={matches} selectedId={selectedId} onSelect={selectMatch} />
               {/* A search in flight or failed swaps the detail for the
                   spinner: stale detail next to fresh errors reads as "the
                   app didn't notice". */}
@@ -364,15 +381,26 @@ function EmptyHint({
   title: string;
   body: string;
   actionLabel: string;
-  onAction: () => void;
+  onAction: () => void | Promise<void>;
 }) {
+  // Async actions (derive) disable the button until they settle: repeated
+  // clicks each POSTed, and that race once left 7 profiles on one resume.
+  const [busy, setBusy] = useState(false);
   return (
     <div className="rounded-lg border border-dashed border-line-soft bg-surface-1 p-4 text-center">
       <p className="text-sm font-medium text-content">{title}</p>
       <p className="mx-auto mt-1 max-w-xs text-xs leading-relaxed text-content-muted">{body}</p>
       <button
-        onClick={onAction}
-        className="mt-3 rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await onAction();
+          } finally {
+            setBusy(false);
+          }
+        }}
+        className="mt-3 rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
       >
         {actionLabel}
       </button>

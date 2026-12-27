@@ -25,8 +25,12 @@ from app.schemas import (
     JobMatchOut,
     JobMatchPatchIn,
     JobRunOut,
+    JobSearchAllQueued,
     JobSearchQueued,
+    JobWatchIn,
+    JobWatchOut,
 )
+from app.services.exceptions import QuotaExceeded
 from app.services.job_profile_service import (
     JobProfileService,
     feature_enabled,
@@ -49,10 +53,89 @@ def search(profile_id: uuid.UUID, user_id: CurrentUser, svc: SearchSvc):
     feature_enabled()
     profile = svc.get_profile_checked(profile_id, user_id)
     db = svc.profiles.db
-    svc._enforce_rate_limit(profile)
     queue = QueueService(db)
-    run = queue.enqueue(user_id, "search", {"profile_id": str(profile.id)})
+    # A search already queued/running for this profile IS the answer: hand
+    # back its run_id so the pane tracks it. The per-minute limit only reads
+    # finished runs, so without this a second click stacked a duplicate run
+    # behind the first (seen live 2026-12-27).
+    run = queue.in_flight_search(profile.id)
+    if run is None:
+        svc._enforce_rate_limit(profile)
+        run = queue.enqueue(user_id, "search", {"profile_id": str(profile.id)})
     return JSONResponse(status_code=202, content=JobSearchQueued(run_id=str(run.id)).model_dump())
+
+
+# ----------------------------------------------------- the Jobs screen ---
+def _ensure_profiles(user_id: uuid.UUID, profiles: JobProfileService) -> None:
+    """Every parsed BASE resume gets its search profile (derive is
+    idempotent). Tailored copies never search — they exist for one job."""
+    for resume in profiles.resumes.list_for_user(user_id):
+        if resume.kind == "base" and resume.parse_status == "ready":
+            profiles.derive(resume.id, user_id)
+
+
+@router.get("/job-matches", response_model=list[JobMatchOut])
+def all_matches(user_id: CurrentUser, svc: SearchSvc, status: str | None = None):
+    """One feed across all the user's resumes: each job once, through the
+    resume that matches it best (resume_id / resume_title say which)."""
+    feature_enabled()
+    statuses = [s for s in (status or "").split(",") if s] or None
+    out = []
+    for match, profile, title in svc.feed_for_user(user_id, statuses=statuses):
+        row = JobMatchOut.from_models(match, seniority_for_years(profile.experience_years))
+        row.resume_id = profile.resume_id
+        row.resume_title = title
+        out.append(row)
+    return out
+
+
+@router.get("/job-watch", response_model=JobWatchOut)
+def get_watch(user_id: CurrentUser, svc: SearchSvc):
+    feature_enabled()
+    return JobWatchOut(**svc.watch_state(user_id))
+
+
+@router.put("/job-watch", response_model=JobWatchOut)
+def put_watch(body: JobWatchIn, user_id: CurrentUser, svc: SearchSvc, profiles: ProfileSvc):
+    """Watch on = every base resume is searched on the scheduler's cadence
+    (profiles are derived first if missing). Per-resume control stays in
+    each resume's search profile editor."""
+    feature_enabled()
+    if body.enabled:
+        _ensure_profiles(user_id, profiles)
+    svc.set_watch(user_id, body.enabled)
+    return JobWatchOut(**svc.watch_state(user_id))
+
+
+@router.post("/job-search", status_code=202, response_model=JobSearchAllQueued)
+def search_all(user_id: CurrentUser, svc: SearchSvc, profiles: ProfileSvc):
+    """ "Refresh now" on the Jobs screen: one run per base resume. Runs
+    already in flight are reused; resumes searched under a minute ago are
+    skipped (counted in `throttled`). Only when nothing could start at all
+    is it a 429 — then the caller has nothing to wait for."""
+    feature_enabled()
+    _ensure_profiles(user_id, profiles)
+    queue = QueueService(svc.profiles.db)
+    run_ids: list[str] = []
+    throttled = 0
+    for profile in svc.profiles.list_for_user(user_id):
+        if profile.resume_id is None:
+            continue
+        run = queue.in_flight_search(profile.id)
+        if run is None:
+            try:
+                svc._enforce_rate_limit(profile)
+            except QuotaExceeded:
+                throttled += 1
+                continue
+            run = queue.enqueue(user_id, "search", {"profile_id": str(profile.id)})
+        run_ids.append(str(run.id))
+    if not run_ids and throttled:
+        raise QuotaExceeded("Every resume was searched under a minute ago — try again shortly.")
+    return JSONResponse(
+        status_code=202,
+        content=JobSearchAllQueued(run_ids=run_ids, throttled=throttled).model_dump(),
+    )
 
 
 @router.get("/job-runs/{run_id}", response_model=JobRunOut)
@@ -105,6 +188,7 @@ def job_alerts(
             JobAlertItemOut(
                 match_id=str(m.id),
                 profile_id=str(p.id),
+                posting_id=str(m.posting_id),
                 resume_id=str(p.resume_id) if p.resume_id else None,
                 title=m.posting.title,
                 company=m.posting.company_name_raw,

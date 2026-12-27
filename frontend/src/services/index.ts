@@ -31,5 +31,6 @@ export { exportService } from "./exportService";
 export { systemService } from "./systemService";
 export { jobProfileService } from "./jobProfileService";
 export { jobService } from "./jobService";
+export { answerService } from "./answerService";
 
 export * from "./types";

@@ -28,7 +28,14 @@ const BREAKDOWN_LABELS: Record<string, string> = {
   nice_to_have: "Bonus skills",
 };
 
-export function JobDetailPanel({ match }: { match: JobMatchOut }) {
+export function JobDetailPanel({
+  match,
+  onTailor,
+}: {
+  match: JobMatchOut;
+  /** "Tailor for this job" — shown only where a caller can start it. */
+  onTailor?: () => void;
+}) {
   const patch = usePatchJobMatch();
   const [pickingReason, setPickingReason] = useState(false);
   const p = match.posting;
@@ -56,6 +63,11 @@ export function JobDetailPanel({ match }: { match: JobMatchOut }) {
               {p.location ? ` · ${p.location}` : ""}
               {match.seniority ? ` · ${match.seniority} level` : ""}
             </p>
+            {match.resume_title && (
+              <p className="mt-1 text-xs text-content-muted">
+                Best match: <span className="font-medium text-content">{match.resume_title}</span>
+              </p>
+            )}
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-content-muted">
               {p.remote_type ? (
                 <span className="rounded-full bg-surface-3 px-2 py-0.5 capitalize">
@@ -82,6 +94,14 @@ export function JobDetailPanel({ match }: { match: JobMatchOut }) {
           >
             {applyLabel}
           </a>
+          {onTailor && (
+            <button
+              onClick={onTailor}
+              className="rounded-md border border-brand-text px-3 py-1.5 text-xs font-medium text-brand-text hover:bg-surface-2"
+            >
+              Tailor for this job
+            </button>
+          )}
           {match.status !== "dismissed" && (
             <>
               {match.status !== "shortlisted" ? (
@@ -98,8 +118,9 @@ export function JobDetailPanel({ match }: { match: JobMatchOut }) {
                 <ShortlistedTag />
               )}
               <button
-                onClick={() => setPickingReason(true)}
+                onClick={() => setPickingReason((v) => !v)}
                 disabled={patch.isPending}
+                aria-expanded={pickingReason}
                 className="rounded-md px-3 py-1.5 text-xs font-medium text-destructive hover:bg-surface-2 disabled:opacity-50"
               >
                 Dismiss
@@ -107,6 +128,60 @@ export function JobDetailPanel({ match }: { match: JobMatchOut }) {
             </>
           )}
         </div>
+
+        {/* The reason picker and Undo live HERE, beside the button that
+            opens them. They used to sit in a footer below the whole
+            description — off-screen on any long posting, so Dismiss looked
+            dead (reported 2026-12-27). */}
+        {match.status === "dismissed" ? (
+          <div className="mt-2 flex items-center gap-2 text-xs text-content-muted">
+            <span>
+              Dismissed
+              {match.dismissed_reason ? ` — ${reasonLabel(match.dismissed_reason)}` : ""}
+            </span>
+            <button
+              onClick={() => patch.mutate({ matchId: match.id, body: { status: "new" } })}
+              disabled={patch.isPending}
+              className="font-medium text-brand-text hover:underline disabled:opacity-50"
+            >
+              Undo
+            </button>
+          </div>
+        ) : pickingReason ? (
+          <div className="mt-2">
+            <p className="mb-1.5 text-xs text-content-muted">
+              Why are you dismissing this? It teaches the next run.
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {DISMISS_REASONS.map((r) => (
+                <button
+                  key={r.value}
+                  onClick={() =>
+                    patch.mutate({
+                      matchId: match.id,
+                      body: { status: "dismissed", dismissed_reason: r.value },
+                    })
+                  }
+                  disabled={patch.isPending}
+                  className="rounded-md border border-line-soft px-2 py-1 text-xs text-content hover:bg-surface-2 disabled:opacity-50"
+                >
+                  {r.label}
+                </button>
+              ))}
+              <button
+                onClick={() => setPickingReason(false)}
+                className="px-2 py-1 text-xs text-content-muted hover:text-content"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {patch.isError && (
+          <p className="mt-2 text-xs text-reject-text" role="alert">
+            Couldn't update this job: {patch.error.message}
+          </p>
+        )}
       </div>
 
       <div className="space-y-4 p-4">
@@ -160,57 +235,12 @@ export function JobDetailPanel({ match }: { match: JobMatchOut }) {
         </section>
       </div>
 
-      {/* status controls, pinned at the bottom — Apply/Shortlist/Dismiss
-          already live in the sticky header (LinkedIn pattern); this
-          footer owns only the two teaching moments: naming WHY a dismissal
-          happened, and undoing one. */}
-      <div className="mt-auto border-t border-line-soft p-3">
-        {match.status === "dismissed" ? (
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-content-muted">
-              Dismissed{match.dismissed_reason ? ` — ${match.dismissed_reason}` : ""}
-            </span>
-            <button
-              onClick={() => patch.mutate({ matchId: match.id, body: { status: "new" } })}
-              disabled={patch.isPending}
-              className="text-xs font-medium text-accent hover:underline disabled:opacity-50"
-            >
-              Undo
-            </button>
-          </div>
-        ) : pickingReason ? (
-          <div>
-            <p className="mb-1.5 text-xs text-content-muted">
-              Why are you dismissing this? It teaches the next run.
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {DISMISS_REASONS.map((r) => (
-                <button
-                  key={r.value}
-                  onClick={() =>
-                    patch.mutate({
-                      matchId: match.id,
-                      body: { status: "dismissed", dismissed_reason: r.value },
-                    })
-                  }
-                  disabled={patch.isPending}
-                  className="rounded-md border border-line-soft px-2 py-1 text-xs text-content hover:bg-surface-2 disabled:opacity-50"
-                >
-                  {r.label}
-                </button>
-              ))}
-              <button
-                onClick={() => setPickingReason(false)}
-                className="px-2 py-1 text-xs text-content-muted hover:text-content"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
     </div>
   );
+}
+
+function reasonLabel(value: string): string {
+  return DISMISS_REASONS.find((r) => r.value === value)?.label ?? value;
 }
 
 function ShortlistedTag() {

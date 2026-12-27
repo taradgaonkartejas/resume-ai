@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Bell, BellRing, CheckCheck } from "lucide-react";
 import { ApiError } from "@/api/client";
 import { useJobAlerts } from "@/api/queries";
@@ -13,36 +13,29 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useAppState } from "@/lib/AppState";
+import {
+  markAllSeen,
+  markOpened,
+  readOpened,
+  readSeenCursor,
+  seenVersion,
+  subscribeSeen,
+} from "@/lib/jobAlertsSeen";
 import type { JobAlertItemOut } from "@/services";
 
 /**
  * Header bell for the new-job watcher (backend scheduler.py).
  *
- * "Seen" is a per-user cursor in localStorage: the server's `checked_at`
- * at the moment the user pressed "Mark all as seen". The API returns only
- * matches found after it, so the bell counts what is genuinely new. Desktop
- * notifications are opt-in and fire only when the count rises while the
- * app is open — the first load never pops one.
+ * Seen-state lives in lib/jobAlertsSeen: a "Mark all as seen" cursor (the
+ * API only returns matches found after it) plus the ids the user has opened
+ * since, from here or from the feed — those drop out of the list and the
+ * count. Desktop notifications are opt-in and fire only when the server
+ * count rises while the app is open — the first load never pops one.
  */
 
-const SEEN_KEY_PREFIX = "resumeai.jobAlertsSeen.";
-
-function readSeen(userId: string | null): string | null {
-  if (!userId) return null;
-  try {
-    return localStorage.getItem(SEEN_KEY_PREFIX + userId);
-  } catch {
-    return null;
-  }
-}
-
-function writeSeen(userId: string, iso: string): void {
-  try {
-    localStorage.setItem(SEEN_KEY_PREFIX + userId, iso);
-  } catch {
-    /* private mode / blocked storage: the bell just won't remember */
-  }
-}
+/** Fetched to hide opened ones and still have a full list to show. */
+const FETCH_LIMIT = 50;
+const SHOW = 10;
 
 /** Plain function so the clock read stays out of the component body. */
 function timeAgo(iso: string): string {
@@ -61,14 +54,12 @@ function notificationsSupported(): boolean {
 export function JobAlertsBell() {
   const { activeUserId } = useAppState();
   const nav = useNav();
-  // Cursor per user, seeded lazily from storage so a persona switch never
-  // needs a setState-in-effect.
-  const [seenByUser, setSeenByUser] = useState<Record<string, string | null>>({});
-  const since =
-    activeUserId && activeUserId in seenByUser
-      ? seenByUser[activeUserId]
-      : readSeen(activeUserId);
-  const { data, error } = useJobAlerts(activeUserId, since);
+  // Re-render whenever seen-state changes (here, the feed, another tab);
+  // the reads below are cheap localStorage gets.
+  useSyncExternalStore(subscribeSeen, seenVersion);
+  const since = readSeenCursor(activeUserId);
+  const opened = new Set(readOpened(activeUserId));
+  const { data, error } = useJobAlerts(activeUserId, since, FETCH_LIMIT);
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">(() =>
     notificationsSupported() ? Notification.permission : "unsupported",
   );
@@ -91,13 +82,16 @@ export function JobAlertsBell() {
   // Feature disabled on this deployment → the bell does not exist.
   if (error instanceof ApiError && error.status === 404) return null;
 
-  const count = data?.count ?? 0;
-  const items = data?.items ?? [];
+  const fetched = data?.items ?? [];
+  const unopened = fetched.filter((i) => !opened.has(i.match_id));
+  // Opened ones can only be among what was fetched (the bell shows a subset
+  // of it), so subtracting them from the server total is exact.
+  const count = Math.max(0, (data?.count ?? 0) - (fetched.length - unopened.length));
+  const items = unopened.slice(0, SHOW);
 
   function markSeen() {
     if (!activeUserId || !data) return;
-    writeSeen(activeUserId, data.checked_at);
-    setSeenByUser((m) => ({ ...m, [activeUserId]: data.checked_at }));
+    markAllSeen(activeUserId, data.checked_at);
   }
 
   function enableDesktopAlerts() {
@@ -106,8 +100,10 @@ export function JobAlertsBell() {
   }
 
   function open(item: JobAlertItemOut) {
-    if (item.resume_id) nav.workspace(item.resume_id, "jobs");
-    else window.open(item.url, "_blank", "noopener");
+    if (activeUserId) markOpened(activeUserId, item.match_id);
+    // The Jobs screen opens it by posting (it shows each job once, through
+    // its best resume); the URL alone can't select a job.
+    nav.jobs({ state: { openMatch: { matchId: item.match_id, postingId: item.posting_id } } });
   }
 
   const label = count

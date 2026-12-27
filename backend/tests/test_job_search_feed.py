@@ -178,6 +178,28 @@ def test_search_202_then_run_done_with_counts(
     assert [m["score"] for m in filtered.json()] == [matches[0]["score"]]
 
 
+def test_search_while_one_is_in_flight_returns_the_same_run(profile_id, client, priya):
+    """No drain between clicks: the second POST must hand back the queued
+    run, not stack a duplicate behind it."""
+    first = client.post(f"/api/job-profiles/{profile_id}/search", headers={"X-User-Id": priya})
+    second = client.post(f"/api/job-profiles/{profile_id}/search", headers={"X-User-Id": priya})
+    assert first.status_code == second.status_code == 202
+    assert first.json()["run_id"] == second.json()["run_id"]
+
+    from sqlalchemy import func, select
+
+    from app.models import JobRun
+
+    db = client._session_factory()
+    try:
+        queued = db.scalar(
+            select(func.count()).select_from(JobRun).where(JobRun.status == "queued")
+        )
+    finally:
+        db.close()
+    assert queued == 1
+
+
 def test_second_search_within_a_minute_is_429(
     profile_id, client, priya, fake_remotive, fake_ats_boards
 ):

@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from app.api import (
     admin,
     analysis,
+    answers,
     chat,
     exports,
     health,
@@ -103,5 +104,6 @@ for module in (
     admin,
     job_profiles,
     jobs,
+    answers,
 ):
     app.include_router(module.router, prefix="/api")

@@ -14,6 +14,15 @@ import { useNavigate, useParams } from "react-router-dom";
 
 export type LeftTabParam = "analysis" | "tailor" | "jobs";
 
+/** Router state that tells the Jobs screen to open one job (header bell).
+ *  postingId is the stable key: the screen shows each job once, through
+ *  whichever resume matches it best, which may not be the alert's row. */
+export interface OpenMatchHandoff {
+  matchId: string;
+  postingId?: string;
+  resumeId?: string;
+}
+
 /** The resume id from the path, or null on routes that have none. */
 export function useResumeIdParam(): string | null {
   const { resumeId } = useParams<{ resumeId: string }>();
@@ -25,6 +34,13 @@ export function useNav() {
 
   return {
     library: useCallback(() => navigate("/resumes"), [navigate]),
+
+    /** The Jobs screen: every resume's matches in one feed. */
+    jobs: useCallback(
+      (opts?: { state?: { openMatch?: OpenMatchHandoff } }) =>
+        navigate("/jobs", opts?.state ? { state: opts.state } : undefined),
+      [navigate],
+    ),
 
     templateStep: useCallback(
       (resumeId: string) => navigate(`/resumes/${resumeId}/template`),
@@ -40,7 +56,10 @@ export function useNav() {
       (
         resumeId: string,
         tab?: LeftTabParam,
-        opts?: { replace?: boolean; state?: { jobRunId?: string } },
+        opts?: {
+          replace?: boolean;
+          state?: { jobRunId?: string; openMatch?: OpenMatchHandoff };
+        },
       ) =>
         navigate(
           tab ? `/resumes/${resumeId}?tab=${tab}` : `/resumes/${resumeId}`,

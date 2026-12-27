@@ -12,11 +12,13 @@ import type { SuggestionBuckets, TailorIn, TailorSessionOut } from "./types";
  * than adding a per-call override, so the value stays configurable.
  */
 export const tailorService = {
-  /** POST /api/resumes/{id}/tailor — body {jd_title, jd_content}. 201. */
+  /** POST /api/resumes/{id}/tailor — body {jd_title, jd_content, fork}. 201.
+   *  fork=true tailors a NEW copy (session.resume_id is the copy); the
+   *  default edits the resume in place. */
   start: (resumeId: string, jd: TailorIn) =>
     http.post<TailorSessionOut>(
       `/resumes/${resumeId}/tailor`,
-      { jd_title: jd.jd_title ?? "", jd_content: jd.jd_content },
+      { jd_title: jd.jd_title ?? "", jd_content: jd.jd_content, fork: jd.fork ?? false },
       // Multi-agent pass over a model CHAIN; the default 90s is shorter than
       // the server's worst case and aborted mid-chain. See LLM_REQUEST_TIMEOUT_MS.
       { timeoutMs: LLM_REQUEST_TIMEOUT_MS },

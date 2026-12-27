@@ -27,15 +27,32 @@ export function TailorModal({
   resumeId,
   resumeTitle,
   onStarted,
+  initialTitle = "",
+  initialContent = "",
+  fork = false,
+  resumeOptions,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   resumeId: string | null;
   resumeTitle: string;
   onStarted: (childResumeId: string, sessionId: string) => void;
+  /** Pre-fill from a job posting ("Tailor for this job"). Seeded on mount:
+   *  callers remount per job with a `key`. */
+  initialTitle?: string;
+  initialContent?: string;
+  /** Tailor a NEW copy instead of editing the resume in place. */
+  fork?: boolean;
+  /** Let the user pick which resume to start from (Jobs screen paste). */
+  resumeOptions?: { id: string; title: string }[];
 }) {
-  const [jdTitle, setJdTitle] = useState("");
-  const [jdContent, setJdContent] = useState("");
+  const [jdTitle, setJdTitle] = useState(initialTitle);
+  const [jdContent, setJdContent] = useState(initialContent);
+  const [pickedId, setPickedId] = useState(resumeId);
+  const sourceId = resumeOptions ? pickedId : resumeId;
+  const sourceTitle = resumeOptions
+    ? (resumeOptions.find((r) => r.id === pickedId)?.title ?? "")
+    : resumeTitle;
 
   const start = useStartTailoring({
     onSuccess: (session) => {
@@ -60,7 +77,7 @@ export function TailorModal({
     setJdContent(sample.data.content);
   }
 
-  const ready = jdContent.trim().length > 0 && Boolean(resumeId);
+  const ready = jdContent.trim().length > 0 && Boolean(sourceId);
 
   return (
     <Dialog
@@ -69,14 +86,45 @@ export function TailorModal({
     >
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Tailor to a job</DialogTitle>
+          <DialogTitle>{initialContent ? "Tailor for this job" : "Tailor to a job"}</DialogTitle>
           <DialogDescription>
-            Paste the job description. This creates a <strong>new</strong> tailored
-            copy — “{resumeTitle}” is never modified.
+            {fork ? (
+              <>
+                Creates a <strong>new</strong> tailored copy for this job — “{sourceTitle}”
+                stays unchanged.
+              </>
+            ) : (
+              <>
+                Tailors “{sourceTitle}” itself. Every change arrives as a suggestion you
+                accept or reject, and version history can undo it.
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">
+          {resumeOptions && (
+            <div>
+              <label
+                htmlFor="jd-resume"
+                className="mb-1 block text-xs font-medium text-content-muted"
+              >
+                Start from
+              </label>
+              <select
+                id="jd-resume"
+                value={pickedId ?? ""}
+                onChange={(e) => setPickedId(e.target.value)}
+                className="w-full rounded-lg border border-line-soft bg-surface-1 px-3 py-2 text-sm outline-none focus:border-brand-text"
+              >
+                {resumeOptions.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label
               htmlFor="jd-title"
@@ -146,8 +194,8 @@ export function TailorModal({
             disabled={!ready || start.isPending}
             onClick={() =>
               start.mutate({
-                resumeId: resumeId!,
-                jd: { jd_title: jdTitle, jd_content: jdContent },
+                resumeId: sourceId!,
+                jd: { jd_title: jdTitle, jd_content: jdContent, fork },
               })
             }
           >
@@ -156,7 +204,7 @@ export function TailorModal({
             ) : (
               <Sparkles className="size-4" aria-hidden />
             )}
-            Create tailored resume
+            {fork ? "Create tailored copy" : "Tailor resume"}
           </Button>
         </DialogFooter>
       </DialogContent>

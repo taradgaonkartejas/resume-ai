@@ -531,6 +531,7 @@ class JobAlertItemOut(BaseModel):
 
     match_id: str
     profile_id: str
+    posting_id: str = ""
     resume_id: str | None = None
     title: str
     company: str
@@ -591,6 +592,10 @@ class JobMatchOut(BaseModel):
     dismissed_reason: str = ""
     seniority: str = ""  # computed at the route from the profile's years
     posting: JobPostingSummaryOut
+    # Set by the cross-resume feed (GET /job-matches): which resume this job
+    # matched best through. Empty on the per-profile feed.
+    resume_id: uuid.UUID | None = None
+    resume_title: str = ""
 
     @classmethod
     def from_models(cls, match, seniority: str = "") -> "JobMatchOut":
@@ -598,6 +603,33 @@ class JobMatchOut(BaseModel):
         out.seniority = seniority
         out.breakdown = match.score_breakdown or {}
         return out
+
+
+class JobWatchProfileOut(BaseModel):
+    profile_id: str
+    resume_id: str
+    resume_title: str = ""
+    is_active: bool
+
+
+class JobWatchOut(BaseModel):
+    """The Jobs screen header: one watch switch across the user's resumes."""
+
+    enabled: bool
+    profiles: list[JobWatchProfileOut] = Field(default_factory=list)
+    last_checked_at: str | None = None
+    running: bool = False
+
+
+class JobWatchIn(BaseModel):
+    enabled: bool
+
+
+class JobSearchAllQueued(BaseModel):
+    """POST /job-search: one run per resume (in-flight runs reused)."""
+
+    run_ids: list[str] = Field(default_factory=list)
+    throttled: int = 0  # resumes searched under a minute ago, skipped
 
 
 class JobMatchPatchIn(BaseModel):
@@ -608,3 +640,41 @@ class JobMatchPatchIn(BaseModel):
     dismissed_reason: Literal[
         "", "not_a_fit", "wrong_company", "wrong_location", "wrong_level", "other"
     ] = ""
+
+
+# ---- answer bank (task A1) -------------------------------------------------
+class AnswerOut(BaseModel):
+    """One answer-bank row: a catalog slot (answered or not) or a custom
+    question the user answered once. `value` is the user's own text; the UI
+    masks it when `sensitive`."""
+
+    key: str
+    label: str
+    kind: str = "text"
+    sensitive: bool = False
+    hint: str = ""
+    custom: bool = False
+    value: str = ""
+    has_value: bool = False
+    attested_at: str | None = None
+
+
+class AnswerSaveIn(BaseModel):
+    value: str
+    # Set for a question outside the catalog (PUT key is then ignored).
+    question: str | None = None
+
+
+class AnswerResolveIn(BaseModel):
+    questions: list[str] = Field(default_factory=list, max_length=200)
+
+
+class AnswerResolutionOut(BaseModel):
+    question: str
+    status: Literal["answered", "missing", "ambiguous", "unknown"]
+    key: str = ""
+    label: str = ""
+    value: str = ""
+    sensitive: bool = False
+    source: str = ""  # "bank" when answered; never anything else
+    candidates: list[str] = Field(default_factory=list)

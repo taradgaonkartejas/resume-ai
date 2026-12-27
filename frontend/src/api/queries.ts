@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import {
   analysisService,
+  answerService,
   chatService,
   jobService,
   resumeService,
@@ -280,9 +281,9 @@ export function useSuggestions(resumeId: string | null, sessionId: string | null
 /**
  * Start a tailoring session.
  *
- * This forks server-side by default, so the returned session's resume_id is
- * a NEW resume — callers must navigate to it rather than assuming the id
- * they passed in.
+ * In place by default; with `fork: true` the session's resume_id is a NEW
+ * resume. Callers navigate to session.resume_id either way rather than
+ * assuming the id they passed in.
  */
 export function useStartTailoring(
   options?: UseMutationOptions<TailorSessionOut, Error, StartTailorVars>,
@@ -728,6 +729,8 @@ export function usePatchJobMatch() {
       // Dismiss-with-reason folds into exclude_* — the profile the editor
       // shows just changed under it.
       qc.invalidateQueries({ queryKey: ["job-profile"] });
+      // A dismissed job leaves the header bell now, not on its next poll.
+      qc.invalidateQueries({ queryKey: ["job-alerts"] });
     },
   });
 }
@@ -736,15 +739,85 @@ export function usePatchJobMatch() {
  *  scheduler ticks every two), keyed by user + cursor so switching persona
  *  or marking alerts seen refetches immediately. A 404 means the jobs
  *  feature is off on this deployment: stop polling and render nothing. */
-export function useJobAlerts(userId: string | null, since: string | null) {
+export function useJobAlerts(userId: string | null, since: string | null, limit = 10) {
   return useQuery({
-    queryKey: ["job-alerts", userId, since],
-    queryFn: () => jobService.alerts(since),
+    queryKey: ["job-alerts", userId, since, limit],
+    queryFn: () => jobService.alerts(since, limit),
     enabled: Boolean(userId),
     refetchInterval: (q) =>
       q.state.error instanceof ApiError && q.state.error.status === 404 ? false : 60_000,
     refetchIntervalInBackground: true,
     retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
     placeholderData: (prev) => prev,
+  });
+}
+
+/** The Jobs screen feed: every resume's matches, each job once. Shares the
+ *  "job-matches" prefix so dismiss/shortlist invalidation refreshes it. */
+export function useAllJobMatches(userId: string | null) {
+  return useQuery({
+    queryKey: ["job-matches", "all", userId],
+    queryFn: () => jobService.allMatches(),
+    enabled: Boolean(userId),
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+  });
+}
+
+/** Watch state for the Jobs header. Polls every 3 s while a search runs (so
+ *  the feed refreshes the moment it lands), otherwise once a minute so the
+ *  "checked N min ago" line follows the background watcher. */
+export function useJobWatch(userId: string | null) {
+  return useQuery({
+    queryKey: ["job-watch", userId],
+    queryFn: jobService.getWatch,
+    enabled: Boolean(userId),
+    refetchInterval: (q) => (q.state.data?.running ? 3_000 : 60_000),
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+  });
+}
+
+export function useSetJobWatch() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => jobService.setWatch(enabled),
+    onSuccess: (data) => {
+      qc.setQueriesData({ queryKey: ["job-watch"] }, data);
+      qc.invalidateQueries({ queryKey: ["job-profile"] });
+    },
+  });
+}
+
+/** "Refresh now": one run per resume; the watch poll then tracks them. */
+export function useSearchAllJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: jobService.searchAll,
+    onSettled: () => qc.invalidateQueries({ queryKey: ["job-watch"] }),
+  });
+}
+
+/** The answer bank (task A1). */
+export function useAnswers(userId: string | null) {
+  return useQuery({
+    queryKey: ["answers", userId],
+    queryFn: answerService.list,
+    enabled: Boolean(userId),
+  });
+}
+
+export function useSaveAnswer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { key: string; value: string; question?: string }) =>
+      answerService.save(v.key, v.value, v.question),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["answers"] }),
+  });
+}
+
+export function useDeleteAnswer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (key: string) => answerService.remove(key),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["answers"] }),
   });
 }

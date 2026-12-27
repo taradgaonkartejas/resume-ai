@@ -70,6 +70,19 @@ class QueueService:
         run = self.runs.get(run_id)
         return run if run is not None and run.user_id == user_id else None
 
+    def in_flight_search(self, profile_id: UUID) -> JobRun | None:
+        """The newest queued/running search for a profile, if any."""
+        return self.db.scalar(
+            select(JobRun)
+            .where(
+                JobRun.kind == "search",
+                JobRun.status.in_(("queued", "running")),
+                JobRun.payload["profile_id"].as_string() == str(profile_id),
+            )
+            .order_by(JobRun.created_at.desc())
+            .limit(1)
+        )
+
     # --------------------------------------------------------------- lease ---
     def claim_next(self, kind: str) -> JobRun | None:
         """Take the oldest queued run FOR UPDATE SKIP LOCKED (Postgres) or

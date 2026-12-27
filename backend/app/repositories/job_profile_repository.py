@@ -12,13 +12,29 @@ class JobSearchProfileRepository(BaseRepository):
     def get(self, profile_id: uuid.UUID) -> JobSearchProfile | None:
         return self.db.get(JobSearchProfile, profile_id)
 
-    def get_for_resume(
-        self, user_id: uuid.UUID, resume_id: uuid.UUID
-    ) -> JobSearchProfile | None:
+    def get_for_resume(self, user_id: uuid.UUID, resume_id: uuid.UUID) -> JobSearchProfile | None:
+        """The resume's profile — the OLDEST if a race ever left several.
+        Without an order this returned an arbitrary row, so the feed could
+        switch between duplicate profiles from one request to the next."""
         return self.db.scalar(
-            select(JobSearchProfile).where(
+            select(JobSearchProfile)
+            .where(
                 JobSearchProfile.user_id == user_id,
                 JobSearchProfile.resume_id == resume_id,
+            )
+            .order_by(JobSearchProfile.created_at.asc(), JobSearchProfile.id.asc())
+            .limit(1)
+        )
+
+    def list_for_resume(self, user_id: uuid.UUID, resume_id: uuid.UUID) -> list[JobSearchProfile]:
+        return list(
+            self.db.scalars(
+                select(JobSearchProfile)
+                .where(
+                    JobSearchProfile.user_id == user_id,
+                    JobSearchProfile.resume_id == resume_id,
+                )
+                .order_by(JobSearchProfile.created_at.asc(), JobSearchProfile.id.asc())
             )
         )
 

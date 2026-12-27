@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JobMatchOut } from "@/services";
 import { cn } from "@/lib/utils";
 import { JobCard } from "./JobCard";
@@ -84,7 +84,8 @@ export function JobFeed({
 
   const counts = useMemo(() => {
     const c = { new: 0, shortlisted: 0, dismissed: 0 };
-    for (const m of matches) c[m.status] += 1;
+    // queued/applied rows (apply pipeline) have no tab yet; don't NaN a count.
+    for (const m of matches) if (m.status in c) c[m.status] += 1;
     return c;
   }, [matches]);
 
@@ -107,6 +108,14 @@ export function JobFeed({
     return rows;
   }, [visible, sort]);
 
+
+  // Selection from outside (the header bell) and late-arriving rows: bring
+  // the selected card into view. "nearest" is a no-op when it's visible.
+  useEffect(() => {
+    listRef.current
+      ?.querySelector("[data-selected='true']")
+      ?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, sorted]);
   // LinkedIn rail muscle memory: arrows walk it, Enter opens the listing,
   // Esc collapses the detail. Inputs/selects swallow their keys first
   // (they're where the focus is), so navigation never fights typing.
@@ -285,11 +294,19 @@ export function JobFeed({
 export function JobFeedDetail({
   matches,
   selectedId,
+  onTailor,
 }: {
   matches: JobMatchOut[];
   selectedId: string | null;
+  onTailor?: (match: JobMatchOut) => void;
 }) {
   const match = matches.find((m) => m.id === selectedId);
   if (!match) return null;
-  return <JobDetailPanel key={match.id} match={match} />;
+  return (
+    <JobDetailPanel
+      key={match.id}
+      match={match}
+      onTailor={onTailor ? () => onTailor(match) : undefined}
+    />
+  );
 }

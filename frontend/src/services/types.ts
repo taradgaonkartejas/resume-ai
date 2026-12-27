@@ -734,6 +734,7 @@ export interface JobRunOut {
 export interface JobAlertItemOut {
   match_id: string;
   profile_id: string;
+  posting_id: string;
   resume_id: string | null;
   title: string;
   company: string;
@@ -788,6 +789,23 @@ export interface JobMatchOut {
   /** Band computed route-side from profile years; never stored. */
   seniority: string;
   posting: JobPostingSummaryOut;
+  /** Cross-resume feed only: the resume this job matched best through. */
+  resume_id?: string | null;
+  resume_title?: string;
+}
+
+/** GET/PUT /api/job-watch — one watch switch across the user's resumes. */
+export interface JobWatchOut {
+  enabled: boolean;
+  profiles: { profile_id: string; resume_id: string; resume_title: string; is_active: boolean }[];
+  last_checked_at: string | null;
+  running: boolean;
+}
+
+/** POST /api/job-search — one run per resume; in-flight runs reused. */
+export interface JobSearchAllQueued {
+  run_ids: string[];
+  throttled: number;
 }
 
 export type DismissedReason =
@@ -862,3 +880,29 @@ export const DEFAULT_DESIGN_TOKENS: DesignTokens = {
   icons: false,
   edu_lead: "degree",
 };
+
+/** One answer-bank row (mirrors AnswerOut). `value` is the user's own
+ *  text; the UI masks it when `sensitive` (CTC). */
+export interface AnswerOut {
+  key: string;
+  label: string;
+  kind: "text" | "yes_no" | "number" | string;
+  sensitive: boolean;
+  hint: string;
+  custom: boolean;
+  value: string;
+  has_value: boolean;
+  attested_at: string | null;
+}
+
+/** A form question against the bank (mirrors AnswerResolutionOut). */
+export interface AnswerResolutionOut {
+  question: string;
+  status: "answered" | "missing" | "ambiguous" | "unknown";
+  key: string;
+  label: string;
+  value: string;
+  sensitive: boolean;
+  source: "bank" | "";
+  candidates: string[];
+}
