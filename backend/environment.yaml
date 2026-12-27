@@ -23,7 +23,7 @@ dependencies:
   - pip:
       # --- web ---
       - fastapi==0.141.1
-      - uvicorn[standard]==0.53.0
+      - uvicorn[standard]==0.53.00
       - python-multipart==0.0.32
       - httpx==0.28.1
 
@@ -33,6 +33,11 @@ dependencies:
       - pgvector==0.5.0
       - redis==8.1.0             # LLM response cache; optional at runtime
       - alembic==1.20.0           # schema migrations (make migrate ...)
+
+      # --- PART-05 playbook engine ---
+      - playwright==1.58.0  # browser automation; browsers land via
+                            # `playwright install chromium` (make/browser img)
+      - pyyaml==6.0.3       # playbook YAML (playbooks are DATA per §6)
 
       # psycopg3 is a SEPARATE driver from psycopg2 and both are required:
       # SQLAlchemy uses psycopg2, LangGraph's PostgresSaver requires psycopg3.

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { ExportButton } from "@/features/export/ExportButton";
 import { UserSwitcher } from "@/app/UserSwitcher";
 import { ThemeToggle } from "@/app/ThemeToggle";
+import { JobAlertsBell } from "@/app/JobAlertsBell";
 import { ResumePreview } from "@/features/preview/ResumePreview";
 import { ScoreRing } from "@/features/analysis/ScoreRing";
 import { TailorModal } from "@/features/tailor/TailorModal";
@@ -129,6 +130,7 @@ export function MyResumes() {
           ResumeAI
         </span>
         <div className="ml-auto flex items-center gap-1">
+          <JobAlertsBell />
           <ThemeToggle />
           <UserSwitcher />
         </div>

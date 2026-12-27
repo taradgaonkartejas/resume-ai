@@ -20,8 +20,10 @@ from app.ai.schemas import (
     CriticVerdict,
     DraftSuggestion,
     JDAnalysis,
+    MatchReasoningBatch,
     RevisionDraft,
     ScoringCommentary,
+    SearchProfileDraft,
     WriterOutput,
 )
 from app.ai.vectorstore import VectorStore
@@ -60,9 +62,7 @@ def _context_block(hits) -> str:
 
 
 # ---------------------------------------------------------------- JD analyst
-def analyse_jd(
-    jd_text: str, store: VectorStore | None = None
-) -> AgentOutcome:
+def analyse_jd(jd_text: str, store: VectorStore | None = None) -> AgentOutcome:
     """Extract required keywords. Taxonomy RAG sharpens canonical spellings."""
     context = "(none)"
     if store is not None:
@@ -103,6 +103,125 @@ def analyse_jd(
         agent="jd_analyst",
         notes=["rule-engine keyword extraction"],
     )
+
+
+# --------------------------------------------------- match reasoning (top-N)
+def explain_matches(facts: dict, top: list[dict]) -> AgentOutcome:
+    """LLM writes `reasoning` for the top-N matches — score stays rule-set.
+
+    One batched call (PART-03 done-when: 'one batched model call writes
+    reasoning for the top 20 only'). If the model returns garbage or nothing,
+    the feed still ships rule-scored; reasoning empty stays truthful-empty.
+    """
+    import json
+
+    if not llm.is_configured() or not top:
+        return AgentOutcome(value={}, agent="match_reasoner", notes=["no key or no rows"])
+    try:
+        parsed, call = llm.structured(
+            task="scoring",  # same vendor as commentary; explains numbers, never sets
+            system=prompts.MATCH_REASONING,
+            user=json.dumps(
+                {"profile_titles": facts.get("profile_titles", []), "matches": top}, default=str
+            )[:8000],
+            schema=MatchReasoningBatch,
+        )
+        wanted = {str(m["match_id"]) for m in top}
+        out = {
+            item.match_id: item.reason
+            for item in parsed.items
+            if item.match_id in wanted and item.reason.strip()
+        }
+        if out:
+            return AgentOutcome(
+                value=out,
+                agent="match_reasoner",
+                model=call.model,
+                latency_ms=call.latency_ms,
+                tokens_in=call.tokens_in,
+                tokens_out=call.tokens_out,
+                used_llm=True,
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("match reasoning call failed: %s", exc)
+    return AgentOutcome(value={}, agent="match_reasoner", notes=["defer to empty reasoning"])
+
+
+# --------------------------------------------------- search-profile agent
+def derive_search_profile(facts: dict) -> AgentOutcome:
+    """Titles + seniority from resume facts — the profile's only LLM surface.
+
+    The facts (skills, headline, years, dates) are derived deterministically
+    by job_profile_service BEFORE this agent runs; the model only ever sees
+    the distilled facts JSON, never raw resume text. The fallback is real:
+    with no key configured the rule engine still yields a usable profile —
+    that is a PART-02 done-when, tested on the pinned sample resume.
+
+    Schema discipline is the guard (SearchProfileDraft has no location or
+    salary fields); this function only adds title/seniority cleanup, it
+    cannot widen what the model says.
+    """
+    import json
+
+    if llm.is_configured():
+        try:
+            parsed, call = llm.structured(
+                task="extraction",
+                system=prompts.SEARCH_PROFILE,
+                user=json.dumps(facts, default=str)[:6000],
+                schema=SearchProfileDraft,
+            )
+            titles = _clean_titles(parsed.titles)
+            seniority = parsed.seniority.strip().lower()
+            if seniority not in {"junior", "mid", "senior", "staff"}:
+                seniority = ""
+            if titles or seniority:
+                return AgentOutcome(
+                    value={"titles": titles, "seniority": seniority},
+                    agent="search_profile",
+                    model=call.model,
+                    latency_ms=call.latency_ms,
+                    tokens_in=call.tokens_in,
+                    tokens_out=call.tokens_out,
+                    used_llm=True,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("search-profile agent fell back to rules: %s", exc)
+
+    return AgentOutcome(
+        value=_rule_profile(facts),
+        agent="search_profile",
+        notes=["rule-engine titles from headline and roles"],
+    )
+
+
+def _clean_titles(titles: list[str]) -> list[str]:
+    """Dedup case-insensitively, drop empties, cap at 6; nothing else. A
+    'plausibility' filter here would be a second opinion about facts, which
+    is precisely the failure mode this agent is fenced off from."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for title in titles:
+        clean = " ".join(str(title).split()).strip(" .,;-")
+        if clean and clean.lower() not in seen:
+            seen.add(clean.lower())
+            out.append(clean)
+    return out[:6]
+
+
+def _rule_profile(facts: dict) -> dict:
+    """Rule-only derivation: headline first, then roles seen, then seniority
+    from the precomputed years figure. No invention; empties possible.
+
+    The band mapping is imported (not copied) from the service: one rule,
+    one home. Imported lazily because that service imports THIS module for
+    the LLM path — a top-level import in both directions never resolves.
+    """
+    from app.services.job_profile_service import seniority_for_years
+
+    titles = _clean_titles([facts.get("headline", ""), *facts.get("roles", [])])
+    years = float(facts.get("years") or 0.0)
+    return {"titles": titles[:4], "seniority": seniority_for_years(years)}
 
 
 # ------------------------------------------------------------- scoring agent
@@ -217,12 +336,8 @@ def score_commentary(
             return AgentOutcome(
                 value={
                     "headline": parsed.headline,
-                    "category_notes": _notes_or(
-                        parsed.category_notes, fallback_notes
-                    ),
-                    "strengths": _clean_strengths(
-                        parsed.strengths, rule_result, summary
-                    ),
+                    "category_notes": _notes_or(parsed.category_notes, fallback_notes),
+                    "strengths": _clean_strengths(parsed.strengths, rule_result, summary),
                 },
                 agent="scoring",
                 model=call.model,
@@ -344,9 +459,7 @@ def write_suggestions(
     )
 
 
-def _normalise_drafts(
-    drafts: list[DraftSuggestion], data: dict, limit: int
-) -> list[dict]:
+def _normalise_drafts(drafts: list[DraftSuggestion], data: dict, limit: int) -> list[dict]:
     """Repair what is repairable; drop what is not. The critic checks again."""
     out: list[dict] = []
     for draft in drafts[: limit * 2]:
@@ -364,9 +477,7 @@ def _normalise_drafts(
             if ref.startswith("skills")
             else "experience"
         )
-        placement = next(
-            (p for r, p, _ in resume_ops.iter_bullets(data) if r == ref), ""
-        )
+        placement = next((p for r, p, _ in resume_ops.iter_bullets(data) if r == ref), "")
         text = (draft.suggested_text or "").strip()
         if not text or text == actual:
             continue
@@ -456,14 +567,13 @@ def unverifiable_numbers(resume_text: str, suggested: str) -> set[str]:
     known |= {n.rstrip("0").rstrip(".") for n in known if "." in n}
     found = set(_CLAIM_NUMBER_RE.findall(suggested))
     return {
-        n for n in found
+        n
+        for n in found
         if n not in known and (n.rstrip("0").rstrip(".") if "." in n else n) not in known
     }
 
 
-def _self_check(
-    draft: dict, structured_data: dict, finding_id: str = ""
-) -> str | None:
+def _self_check(draft: dict, structured_data: dict, finding_id: str = "") -> str | None:
     """Why this draft would be rejected, phrased for the writer to act on.
 
     Deliberately the same deterministic rules the critic's hard checks apply,
@@ -495,7 +605,8 @@ def _self_check(
         )
 
     regressions = introduced_findings(
-        structured_data, draft.get("target_ref", ""),
+        structured_data,
+        draft.get("target_ref", ""),
         draft.get("suggested_text", ""),
     )
     if regressions:
@@ -508,9 +619,7 @@ def _self_check(
     return None
 
 
-def introduced_findings(
-    structured_data: dict, target_ref: str, suggested: str
-) -> list[str]:
+def introduced_findings(structured_data: dict, target_ref: str, suggested: str) -> list[str]:
     """Findings this rewrite would CREATE that the resume does not have yet.
 
     Fixing one problem by causing another is not a fix. The writer corpus has
@@ -677,10 +786,7 @@ def _batch_payload(
         if full:
             resume_block = f"RESUME (reference -- for checking whether a fact is real):\n{full}\n\n"
 
-    header = (
-        f"Check {len(pending)} proposed rewrite(s). "
-        f"Return one verdict per numbered item.\n\n"
-    )
+    header = f"Check {len(pending)} proposed rewrite(s). Return one verdict per numbered item.\n\n"
     return resume_block + header + "\n\n".join(blocks)
 
 
@@ -818,21 +924,16 @@ def _rule_critique(original: str, draft: dict) -> CriticVerdict:
     # introduced hits reject.
     from app.services import quality_rules as _qr
 
-    new_tells = sorted(
-        set(_qr.find_ai_language(suggested)) - set(_qr.find_ai_language(original))
-    )
+    new_tells = sorted(set(_qr.find_ai_language(suggested)) - set(_qr.find_ai_language(original)))
     if new_tells:
         return CriticVerdict(
             approved=False,
-            notes=f"introduces AI-flavoured wording the scorer penalises: "
-                  f"{', '.join(new_tells)}",
+            notes=f"introduces AI-flavoured wording the scorer penalises: {', '.join(new_tells)}",
             severity="minor",
         )
 
     if len(suggested.split()) > 45:
-        return CriticVerdict(
-            approved=False, notes="rewrite is too long", severity="minor"
-        )
+        return CriticVerdict(approved=False, notes="rewrite is too long", severity="minor")
 
     return CriticVerdict(approved=True, notes="", severity="none")
 
@@ -895,7 +996,12 @@ def rewrite_for_finding(
     quantifying = finding.get("id") in placeholders.QUANTIFY_FINDINGS
 
     context = _grounding_context(
-        structured_data, target_ref, user_id, resume_id, store, composing,
+        structured_data,
+        target_ref,
+        user_id,
+        resume_id,
+        store,
+        composing,
         needs_substance=needs_substance,
     )
 
@@ -958,15 +1064,8 @@ def rewrite_for_finding(
                 )
             else:
                 guidance = finding.get("fix_hint", "")
-            payload = (
-                f"Problem to fix: {finding.get('message', '')}\n"
-                f"Guidance: {guidance}\n\n"
-            )
-            payload += (
-                "Write the missing section."
-                if composing
-                else f"Current text:\n{original}"
-            )
+            payload = f"Problem to fix: {finding.get('message', '')}\nGuidance: {guidance}\n\n"
+            payload += "Write the missing section." if composing else f"Current text:\n{original}"
 
             # Up to two attempts. The writer has never been told why a draft
             # was thrown away: a rejected rewrite was simply discarded and the
@@ -999,9 +1098,7 @@ def rewrite_for_finding(
                 }
                 last = (value, call)
 
-                complaint = _self_check(
-                    value, structured_data, finding.get("id", "")
-                )
+                complaint = _self_check(value, structured_data, finding.get("id", ""))
                 if complaint is None or attempt == 2:
                     # Attempt 2 is returned even when it still fails: the
                     # critic and the same hard checks run again downstream and
@@ -1030,9 +1127,13 @@ def rewrite_for_finding(
             if last is not None:
                 value, call = last
                 return AgentOutcome(
-                    value=value, agent="writer", model=call.model,
-                    latency_ms=call.latency_ms, tokens_in=call.tokens_in,
-                    tokens_out=call.tokens_out, used_llm=True,
+                    value=value,
+                    agent="writer",
+                    model=call.model,
+                    latency_ms=call.latency_ms,
+                    tokens_in=call.tokens_in,
+                    tokens_out=call.tokens_out,
+                    used_llm=True,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning("rewrite_for_finding fell back to rules: %s", exc)
@@ -1102,9 +1203,7 @@ def _grounding_context(
         return "(none)"
 
 
-def _rule_rewrite(
-    original: str, finding: dict, composing: bool, structured_data: dict
-) -> dict:
+def _rule_rewrite(original: str, finding: dict, composing: bool, structured_data: dict) -> dict:
     """Deterministic fallback. Honest rather than clever.
 
     It must never invent a fact, so it can only do mechanical things: swap a
@@ -1219,19 +1318,16 @@ def _rule_rewrite(
 # the rule engine now declines -- which is the correct answer, and the one the
 # corpus already rewards over a cosmetic edit.
 _STRONGER = {
-    "responsible": "owned",   # "responsible for X" does mean ownership of X
+    "responsible": "owned",  # "responsible for X" does mean ownership of X
     "handled": "managed",
     "made": "built",
 }
 
 
-
 # ----------------------------------------------------------------- ats agent
 
 
-def review_ats(
-    structured_data: dict, store: VectorStore | None = None
-) -> AgentOutcome:
+def review_ats(structured_data: dict, store: VectorStore | None = None) -> AgentOutcome:
     """Judgement calls about machine-readability. Advisory, never scored.
 
     The deterministic checks in `services/ats.py` own every point this
@@ -1275,18 +1371,14 @@ def review_ats(
     context = "(none)"
     if store is not None:
         try:
-            hits = store.search(
-                "ats section headings parsing acronyms", corpus="ats_rules", k=4
-            )
+            hits = store.search("ats section headings parsing acronyms", corpus="ats_rules", k=4)
             context = _context_block(hits)
         except Exception as exc:  # noqa: BLE001
             logger.warning("ATS retrieval failed: %s", exc)
 
     payload_parts: list[str] = []
     if acronyms:
-        payload_parts.append(
-            "Skills written only as an acronym:\n" + ", ".join(acronyms)
-        )
+        payload_parts.append("Skills written only as an acronym:\n" + ", ".join(acronyms))
     if candidates:
         payload_parts.append(
             "Bullets containing metrics (judge plausibility only):\n"
@@ -1361,9 +1453,7 @@ def _clean_ats_review(
             and quote in candidates[ref]
             and advice
         ):
-            plausibility.append(
-                {"bullet": ref, "quote": quote, "advice": advice}
-            )
+            plausibility.append({"bullet": ref, "quote": quote, "advice": advice})
 
     return {
         "expansions": expansions,
@@ -1434,6 +1524,8 @@ def _rule_ats_review() -> dict:
     still score.
     """
     return {"expansions": [], "plausibility": [], "note": ""}
+
+
 # ---------------------------------------------------------------- chat agent
 
 
@@ -1532,9 +1624,7 @@ def chat_reply(
                 schema=ChatReply,
                 temperature=0.5,
             )
-            if parsed.proposes_change and not resume_ops.exists(
-                structured_data, parsed.target_ref
-            ):
+            if parsed.proposes_change and not resume_ops.exists(structured_data, parsed.target_ref):
                 parsed.proposes_change = False  # ungrounded: reply only
             # `skills.N.items` IS a patchable ref, so the grounding check
             # above would wave a skills edit through. Adding skills is

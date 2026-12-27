@@ -12,7 +12,7 @@ import { useNavigate, useParams } from "react-router-dom";
  * a typo'd literal would silently fall through to the catch-all redirect.
  */
 
-export type LeftTabParam = "analysis" | "tailor";
+export type LeftTabParam = "analysis" | "tailor" | "jobs";
 
 /** The resume id from the path, or null on routes that have none. */
 export function useResumeIdParam(): string | null {
@@ -37,11 +37,23 @@ export function useNav() {
      * already made.
      */
     workspace: useCallback(
-      (resumeId: string, tab?: LeftTabParam, opts?: { replace?: boolean }) =>
+      (
+        resumeId: string,
+        tab?: LeftTabParam,
+        opts?: { replace?: boolean; state?: { jobRunId?: string } },
+      ) =>
         navigate(
           tab ? `/resumes/${resumeId}?tab=${tab}` : `/resumes/${resumeId}`,
-          { replace: opts?.replace ?? false },
+          { replace: opts?.replace ?? false, ...(opts?.state ? { state: opts.state } : {}) },
         ),
+      [navigate],
+    ),
+
+    /** Standalone search-profile editor (PART-02). Part 3 moves it into the
+     *  Workspace jobs tab; this route stays for deep-linking from a resume
+     *  card without paying the whole workspace load. */
+    jobProfile: useCallback(
+      (resumeId: string) => navigate(`/resumes/${resumeId}/job-profile`),
       [navigate],
     ),
   };

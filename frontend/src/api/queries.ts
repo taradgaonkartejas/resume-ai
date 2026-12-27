@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   useMutation,
   useQuery,
@@ -7,6 +8,7 @@ import {
 import {
   analysisService,
   chatService,
+  jobService,
   resumeService,
   suggestionService,
   tailorService,
@@ -15,6 +17,7 @@ import {
   versionService,
   type ChatHistoryOut,
   type ChatMessageOut,
+  type JobMatchPatchIn,
   type ResumeOut,
   type StructuredData,
   type TailorIn,
@@ -42,6 +45,9 @@ export const keys = {
   suggestions: (sessionId: string) => ["suggestions", sessionId] as const,
   chat: (id: string) => ["chat", id] as const,
   versions: (id: string) => ["versions", id] as const,
+  jobMatches: (profileId: string, status: string, minScore: number) =>
+    ["job-matches", profileId, status, minScore] as const,
+  jobProfile: (profileId: string) => ["job-profile", profileId] as const,
 };
 
 /* ---------- reads ---------- */
@@ -644,5 +650,101 @@ export function useSendMessage(resumeId: string | null) {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: keys.chat(resumeId ?? "none") });
     },
+  });
+}
+
+/* ---------- jobs: search + feed (PART-03) ---------- */
+
+/** Feed read. Filters ride in the key so two filter states never share a
+ *  cache entry; the server applies the same filters. */
+export function useJobMatches(
+  profileId: string | null,
+  status: string[] | null,
+  minScore: number,
+) {
+  const statusKey = (status ?? []).join(",");
+  return useQuery({
+    queryKey: keys.jobMatches(profileId ?? "none", statusKey, minScore),
+    queryFn: () =>
+      jobService.matches(profileId!, { status: status ?? undefined, minScore }),
+    enabled: Boolean(profileId),
+  });
+}
+
+/** Manual search nudge → 202 + run_id (PART-04). The 429 rate-limit is a
+ *  FEATURE, not an error to hide — the caller renders the detail verbatim
+ *  (it explains the nightly scheduler owns coverage). The pane tracks the
+ *  returned run_id and polls useJobRun until the worker lands the feed. */
+export function useJobSearch(profileId: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => jobService.search(profileId!),
+    onSuccess: (data) => qc.setQueryData(["job-run", data.run_id], {
+      run_id: data.run_id,
+      status: "queued",
+      counts_per_source: {},
+      errors: [],
+    }),
+  });
+}
+
+/** Poll the durable run row — mirrors the Resume.parse_status cadence so
+ *  there is exactly ONE polling convention in the app. Stops itself the
+ *  moment the run leaves queued/running, then hands the feed back. */
+export function useJobRun(runId: string | null, onDone?: () => void) {
+  const doneRef = useRef<string | null>(null);
+  return useQuery({
+    queryKey: ["job-run", runId],
+    queryFn: async () => {
+      const run = await jobService.getRun(runId!);
+      if (
+        (run.status === "done" || run.status === "failed") &&
+        doneRef.current !== run.run_id
+      ) {
+        doneRef.current = run.run_id;
+        onDone?.();
+      }
+      return run;
+    },
+    enabled: Boolean(runId),
+    refetchInterval: (q) => {
+      const status = q.state.data?.status;
+      return status === "queued" || status === "running" ? 1200 : false;
+    },
+    placeholderData: (prev) => prev,
+    staleTime: 0,
+  });
+}
+
+/** shortlist/dismiss/undo. On success the feed row is replaced in place —
+ *  a full refetch loses scroll; server truth lands on settle anyway. */
+export function usePatchJobMatch() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ matchId, body }: { matchId: string; body: JobMatchPatchIn }) =>
+      jobService.patchMatch(matchId, body),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["job-matches"] });
+      // Dismiss-with-reason folds into exclude_* — the profile the editor
+      // shows just changed under it.
+      qc.invalidateQueries({ queryKey: ["job-profile"] });
+    },
+  });
+}
+
+/** The watcher's alert feed for the header bell. Polls once a minute (the
+ *  scheduler ticks every two), keyed by user + cursor so switching persona
+ *  or marking alerts seen refetches immediately. A 404 means the jobs
+ *  feature is off on this deployment: stop polling and render nothing. */
+export function useJobAlerts(userId: string | null, since: string | null) {
+  return useQuery({
+    queryKey: ["job-alerts", userId, since],
+    queryFn: () => jobService.alerts(since),
+    enabled: Boolean(userId),
+    refetchInterval: (q) =>
+      q.state.error instanceof ApiError && q.state.error.status === 404 ? false : 60_000,
+    refetchIntervalInBackground: true,
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+    placeholderData: (prev) => prev,
   });
 }

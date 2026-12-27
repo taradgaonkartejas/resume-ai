@@ -129,7 +129,7 @@ class TestTheGuidanceNoLongerNamesDimensions:
         """
         from app.services import heuristics
 
-        src = pathlib.Path(heuristics.__file__).read_text()
+        src = pathlib.Path(heuristics.__file__).read_text(encoding="utf-8")
         assert "users served" in src
 
     def test_the_writer_is_told_the_rule_not_the_menu(self):
@@ -138,7 +138,7 @@ class TestTheGuidanceNoLongerNamesDimensions:
         live model call."""
         from app.ai import agents
 
-        src = pathlib.Path(agents.__file__).read_text()
+        src = pathlib.Path(agents.__file__).read_text(encoding="utf-8")
         assert "Do not introduce a new thing to count" in src
         # and it must be conditional on the quantify mode, not global
         assert "if quantifying and not composing:" in src

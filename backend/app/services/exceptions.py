@@ -26,12 +26,29 @@ class JobDescriptionNotFound(NotFoundError):
     pass
 
 
+class ProfileNotFound(NotFoundError):
+    """No search profile exists yet for this resume — offer Derive.
+
+    Also used for the feature-disabled gate: with JOB_SEARCH_ENABLED=false
+    the routes behave as absent (DESIGN-JOBS §10), so probing cannot
+    fingerprint the deployment by its 403s."""
+
+
 class ConflictError(DomainError):
     """The request is well-formed but conflicts with current server state.
 
     Distinct from ValidationError (422): nothing about the request is wrong,
     the world moved underneath it. Maps to 409 so a client can tell "you asked
     for something impossible" from "you asked based on stale information".
+    """
+
+
+class ProfileEditedConflict(ConflictError):
+    """A regenerate would silently discard hand edits to a search profile.
+
+    The exact failure `JobSearchProfile.is_user_edited` exists to prevent
+    (DESIGN-JOBS §4). The client recovers with `?force=true` after a confirm,
+    never silently.
     """
 
 

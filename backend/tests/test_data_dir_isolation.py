@@ -104,7 +104,7 @@ def _modules_reaching_the_data_dir() -> set[str]:
                 hit = True
         if hit:
             rel = path.relative_to(BACKEND).with_suffix("")
-            found.add(str(rel).replace("/", "."))
+            found.add(".".join(rel.parts))  # parts, not "/": Windows paths use "\\"
     return found
 
 

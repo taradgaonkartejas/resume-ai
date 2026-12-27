@@ -176,7 +176,7 @@ class TestTheServiceImplementsIt:
 
         from app.services import tailoring_service
 
-        src = pathlib.Path(tailoring_service.__file__).read_text()
+        src = pathlib.Path(tailoring_service.__file__).read_text(encoding="utf-8")
         assert "canonical_aliases(kw)" in src
         assert "draft[\"keywords\"] = verified" in src
 
@@ -185,7 +185,7 @@ class TestTheServiceImplementsIt:
 
         from app.services import tailoring_service
 
-        src = pathlib.Path(tailoring_service.__file__).read_text()
+        src = pathlib.Path(tailoring_service.__file__).read_text(encoding="utf-8")
         assert "baseline_matched - after_matched" in src
 
     def test_the_service_backfills_uncovered_gaps_deterministically(self):
@@ -196,6 +196,6 @@ class TestTheServiceImplementsIt:
 
         from app.services import tailoring_service
 
-        src = pathlib.Path(tailoring_service.__file__).read_text()
+        src = pathlib.Path(tailoring_service.__file__).read_text(encoding="utf-8")
         assert "uncovered" in src
         assert "_draft_suggestions(data, uncovered)" in src

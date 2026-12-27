@@ -26,7 +26,7 @@ export type ModalName = "none" | "import" | "templates";
  * Kept as a type because the workspace reads it from the URL and passes it
  * around; the VALUE now lives in the `?tab=` search param, not here.
  */
-export type LeftTab = "analysis" | "tailor";
+export type LeftTab = "analysis" | "tailor" | "jobs";
 
 /**
  * UI state that is NOT navigation. Anything describing "where am I" moved to

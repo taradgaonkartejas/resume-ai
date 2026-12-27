@@ -36,7 +36,7 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 
 class TestImportDiscipline:
     def _module_level_imports(self) -> set[str]:
-        tree = ast.parse((BACKEND / "app" / "fetch_models.py").read_text())
+        tree = ast.parse((BACKEND / "app" / "fetch_models.py").read_text(encoding="utf-8"))
         names: set[str] = set()
         for node in tree.body:  # module level ONLY, not nested
             if isinstance(node, ast.Import):
@@ -66,7 +66,7 @@ class TestImportDiscipline:
         constant cost every caller -- including a setup script -- the entire
         dependency tree.
         """
-        tree = ast.parse((BACKEND / "app" / "ai" / "embeddings.py").read_text())
+        tree = ast.parse((BACKEND / "app" / "ai" / "embeddings.py").read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, ast.ImportFrom) and node.module == "app.ai":
                 assert "llm" not in {a.name for a in node.names}, (
@@ -143,17 +143,17 @@ class TestBehaviour:
 
 class TestRunners:
     def test_the_makefile_has_the_target(self):
-        body = (BACKEND / "Makefile").read_text()
+        body = (BACKEND / "Makefile").read_text(encoding="utf-8")
         assert re.search(r"^fetch-models:\s*$", body, re.M)
         assert "app.fetch_models" in body
 
     def test_make_ps1_dispatches_it(self):
-        body = (BACKEND / "make.ps1").read_text()
+        body = (BACKEND / "make.ps1").read_text(encoding="utf-8")
         assert "'fetch-models'" in body
         assert "app.fetch_models" in body
 
     def test_make_ps1_help_mentions_it(self):
         """An undiscoverable setup step does not get run."""
-        body = (BACKEND / "make.ps1").read_text()
+        body = (BACKEND / "make.ps1").read_text(encoding="utf-8")
         help_section = body.split("function Show-Help")[1]
         assert "fetch-models" in help_section
