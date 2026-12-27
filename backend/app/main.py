@@ -7,9 +7,12 @@ from fastapi.responses import JSONResponse
 from app.api import (
     admin,
     analysis,
+    answers,
     chat,
     exports,
     health,
+    job_profiles,
+    jobs,
     resumes,
     suggestions,
     tailoring,
@@ -63,9 +66,7 @@ async def _writer_unavailable(_request, exc: WriterUnavailable):
     # failure is upstream, transient, and worth trying again.
     retry = getattr(exc, "retry_after_seconds", None)
     headers = {"Retry-After": str(int(retry))} if retry else {}
-    return JSONResponse(
-        status_code=503, content={"detail": str(exc)}, headers=headers
-    )
+    return JSONResponse(status_code=503, content={"detail": str(exc)}, headers=headers)
 
 
 @app.exception_handler(ValidationError)
@@ -101,5 +102,8 @@ for module in (
     versions,
     exports,
     admin,
+    job_profiles,
+    jobs,
+    answers,
 ):
     app.include_router(module.router, prefix="/api")

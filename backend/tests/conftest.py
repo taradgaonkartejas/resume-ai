@@ -137,6 +137,13 @@ def _isolated_data_dir(tmp_path, monkeypatch):
     # Safe to patch: ROOT_DIR has no consumer in app/ other than these data
     # paths. cli.py imports it inside each function, so it sees this.
     monkeypatch.setattr(config_mod, "ROOT_DIR", tmp_path, raising=True)
+
+    # Third route out: storage prefers MinIO whenever one answers. With the
+    # dev stack running, every upload/export in the suite landed in the REAL
+    # buckets (found 2026-12-27: 74 test objects in resumeai-uploads/-exports)
+    # and the sandbox above was bypassed entirely. Tests always get disk; a
+    # test that wants MinIO behaviour patches `_backend` itself.
+    monkeypatch.setattr(storage_mod, "_backend", lambda: (None, "disk"), raising=True)
     return sandbox
 
 

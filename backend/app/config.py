@@ -216,6 +216,39 @@ class Settings(BaseSettings):
     max_upload_mb: int = 10
     embedding_dim: int = 384
 
+    # Job Discovery & Auto-Apply (DESIGN-JOBS.md §10, docs/jobs/steps/PART-01).
+    #
+    # Every value below follows is_placeholder(): an UNSET key disables that
+    # source rather than failing -- the exact contract test_env_example_parity
+    # already guards for the LLM keys. Sources ship adapters first (Part 3/4);
+    # until a key here is real, that adapter simply never runs.
+    adzuna_app_id: str = ""       # developer.adzuna.com  -- Tier B
+    adzuna_app_key: str = ""      # paired with the id
+    jooble_api_key: str = ""      # jooble.org/api/about -- Tier B
+    rapidapi_key: str = ""        # JSearch et al.      -- Tier B
+    # Fernet key, encrypts Playwright storage_state at rest in MinIO
+    # (DESIGN-JOBS §7). Tier C never stores passwords; it stores the session
+    # cookie jar the user created themselves, encrypted. Part 8.
+    session_encryption_key: str = ""
+    # CDP endpoint of the containerised browser, e.g. ws://browser:3000.
+    # Parts 5+; empty means "no browser attached", and the engine refuses
+    # to fill rather than falling back to any local Chrome.
+    browser_ws_endpoint: str = ""
+    # Whole feature, off by default. Both flags gate routes AND the worker;
+    # tier_c stays False even for the owner until the consent row exists and
+    # the Part-8 decision is re-taken from measured Tier-A evidence.
+    job_search_enabled: bool = False
+    tier_c_enabled: bool = False
+    # Shared ceiling across tiers (DESIGN-JOBS §7 table): Tier C further
+    # clamps to 10/day in the governor (Part 8) -- this setting is the outer
+    # bound so a config typo can only ever LOWER volume, never raise it.
+    max_applications_per_day: int = 25
+    # Watcher alerts: a newly found match at or above this rule score counts
+    # as "relevant" and lights the header bell. 35 ≈ the top 3% of 565 real
+    # matches measured 2026-12-27 (p50 16, p90 27, max 50) — raise it when
+    # scoring is recalibrated, never compare it against LLM output.
+    job_alert_min_score: int = 35
+
     @property
     def llm_configured(self) -> bool:
         """Any provider key at all. See llm.is_configured() for the live check.

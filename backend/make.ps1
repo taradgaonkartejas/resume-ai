@@ -185,6 +185,13 @@ function Show-Help {
     Write-Host "  lint            ruff check app tests"
     Write-Host "  run             uvicorn on 0.0.0.0:8000"
     Write-Host ""
+    Write-Host "Job search background processes (need JOB_SEARCH_ENABLED=true)" -ForegroundColor Yellow
+    Write-Host "  worker          run queued job searches"
+    Write-Host "  scheduler       new-job watcher: queues due sources every 2 min"
+    Write-Host "  jobs            worker + scheduler in one terminal (Ctrl+C stops both)"
+    Write-Host "  jobs-dedupe-dry list duplicate search profiles per resume"
+    Write-Host "  jobs-dedupe     merge them (keeps every shortlist/dismiss)"
+    Write-Host ""
     Write-Host "interpreter: $PY" -ForegroundColor DarkGray
     Write-Host ""
 }
@@ -289,6 +296,27 @@ switch ($Target.ToLowerInvariant()) {
     'env-check'      { Invoke-Py @('scripts/check_env_declares_imports.py') }
     'lint'           { Invoke-Py @('-m', 'ruff', 'check', 'app', 'tests') }
     'run'            { Invoke-Py @('-m', 'uvicorn', 'app.main:app', '--reload', '--host', '0.0.0.0', '--port', '8000') }
+
+    # Job search background processes (docs/jobs). Neither reloads on code
+    # changes: after editing app\, stop and start them again.
+    'worker'         { Invoke-Py @('-m', 'app.worker') }
+    'scheduler'      { Invoke-Py @('-m', 'app.scheduler') }
+    'jobs-dedupe-dry' { Invoke-Cli @('jobs', 'dedupe-profiles') }
+    'jobs-dedupe'    { Invoke-Cli @('jobs', 'dedupe-profiles', '--force') }
+    'jobs' {
+        # Scheduler as a child sharing this console, worker in the
+        # foreground. Log lines say app.worker / app.scheduler. `finally`
+        # runs on Ctrl+C too, so the scheduler is never left orphaned.
+        $sched = Start-Process -FilePath $PY -ArgumentList @('-m', 'app.scheduler') `
+            -WorkingDirectory $PSScriptRoot -NoNewWindow -PassThru
+        try {
+            & $PY -m app.worker
+        } finally {
+            if ($sched -and -not $sched.HasExited) {
+                Stop-Process -Id $sched.Id -ErrorAction SilentlyContinue
+            }
+        }
+    }
 
     default {
         Write-Host "Unknown target: $Target" -ForegroundColor Red

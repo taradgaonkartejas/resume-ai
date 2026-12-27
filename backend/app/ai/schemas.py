@@ -25,6 +25,47 @@ class JDAnalysis(BaseModel):
     keywords: list[ExtractedKeyword] = Field(default_factory=list)
 
 
+class SearchProfileDraft(BaseModel):
+    """The ONLY two things a model may say about a job search (PART-02).
+
+    Titles and seniority are judgement calls; skills, locations and salary
+    are facts, and facts come from the resume parser or the user, not from
+    a model that can hallucinate them. The cheapest enforcement is that this
+    schema physically cannot carry location/salary — there is no merge code
+    path that could ever leak a hallucinated one into the profile.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    titles: list[str] = Field(
+        default_factory=list,
+        description="3-6 plausible job-search titles, e.g. 'Platform Engineer'",
+    )
+    seniority: str = Field(default="", description="junior, mid, senior or staff")
+
+
+class MatchReasonItem(BaseModel):
+    match_id: str = Field(description="exact id echoed from the input row")
+    reason: str = Field(
+        description="one or two sentences explaining the GIVEN score from the "
+        "matched/gap keywords — never a new score, never invented skills"
+    )
+
+
+class MatchReasoningBatch(BaseModel):
+    """Batched per-match reasoning (PART-03).
+
+    A list of explicit items, NOT a dict keyed by match_id: Groq's strict
+    json_schema mode rejects open-ended object maps outright — the
+    CategoryNotes docstring records that measurement. One dict-shaped pair
+    repeated in a list keeps the schema closeable.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[MatchReasonItem] = Field(default_factory=list)
+
+
 class CategoryNotes(BaseModel):
     """The four scoring categories as EXPLICIT fields, not a free-form dict.
 
@@ -95,8 +136,10 @@ class ScoringCommentary(BaseModel):
     headline: str = Field(description="One-sentence verdict")
     category_notes: CategoryNotes = Field(
         default_factory=CategoryNotes,
-        description=("Per-category advice for summary, skills, experience, "
-                     "projects; contact and format are advisory checks"),
+        description=(
+            "Per-category advice for summary, skills, experience, "
+            "projects; contact and format are advisory checks"
+        ),
     )
     # Rides on the SAME call as the notes above, so "What's Working Well"
     # costs no extra tokens and cannot disagree with the commentary beside
@@ -241,7 +284,6 @@ class CriticBatch(BaseModel):
         return cls(verdicts=verdicts)
 
 
-
 class SkillExpansion(BaseModel):
     acronym: str = ""
     expanded: str = ""
@@ -256,9 +298,7 @@ class MetricAdvisory(BaseModel):
     allowed to move a number that must be reproducible.
     """
 
-    bullet: str = Field(
-        description="Exactly 'exp_N.bullet_M' as given in the input list"
-    )
+    bullet: str = Field(description="Exactly 'exp_N.bullet_M' as given in the input list")
     quote: str = Field(
         description="The metric text verbatim -- the number and its unit, "
         "short enough to sit inside one clause"
@@ -294,9 +334,7 @@ class AtsReview(BaseModel):
                     left, right = line.split(sep, 1)
                     left, right = left.strip(), right.strip()
                     if left.isupper() and 1 < len(left) <= 6 and 2 < len(right) < 80:
-                        expansions.append(
-                            SkillExpansion(acronym=left, expanded=right)
-                        )
+                        expansions.append(SkillExpansion(acronym=left, expanded=right))
                     break
         if not expansions:
             return None

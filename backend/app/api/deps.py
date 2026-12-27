@@ -8,7 +8,12 @@ from app.identity import CurrentUser  # noqa: F401  re-exported for controllers
 from app.repositories.agent_run_repository import AgentRunRepository
 from app.repositories.analysis_repository import AnalysisRepository
 from app.repositories.chat_repository import ChatRepository
+from app.repositories.job_answer_repository import AnswerBankRepository
 from app.repositories.job_description_repository import JobDescriptionRepository
+from app.repositories.job_match_repository import JobMatchRepository
+from app.repositories.job_posting_repository import JobPostingRepository
+from app.repositories.job_profile_repository import JobSearchProfileRepository
+from app.repositories.job_run_repository import JobRunRepository
 from app.repositories.resume_repository import ResumeRepository
 from app.repositories.suggestion_repository import SuggestionRepository
 from app.repositories.tailoring_repository import TailoringRepository
@@ -18,9 +23,12 @@ from app.repositories.vector_repository import VectorRepository
 from app.repositories.version_repository import VersionRepository
 from app.services.agent_run_service import AgentRunService
 from app.services.analysis_service import AnalysisService
+from app.services.answer_service import AnswerService
 from app.services.chat_service import ChatService
 from app.services.export_service import ExportService
 from app.services.job_description_service import JobDescriptionService
+from app.services.job_profile_service import JobProfileService
+from app.services.job_search_service import JobSearchService
 from app.services.parsing import ParsingService
 from app.services.resume_service import ResumeService
 from app.services.suggestion_service import SuggestionService
@@ -177,6 +185,42 @@ def jd_service(
     jds: Annotated[JobDescriptionRepository, Depends(jd_repo)],
 ) -> JobDescriptionService:
     return JobDescriptionService(jds)
+
+
+def answer_service(db: DbSession) -> AnswerService:
+    return AnswerService(AnswerBankRepository(db))
+
+
+def job_profile_repo(db: DbSession) -> JobSearchProfileRepository:
+    return JobSearchProfileRepository(db)
+
+
+def job_posting_repo(db: DbSession) -> JobPostingRepository:
+    return JobPostingRepository(db)
+
+
+def job_match_repo(db: DbSession) -> JobMatchRepository:
+    return JobMatchRepository(db)
+
+
+def job_profile_service(
+    profiles: Annotated[JobSearchProfileRepository, Depends(job_profile_repo)],
+    resumes: Annotated[ResumeRepository, Depends(resume_repo)],
+) -> JobProfileService:
+    return JobProfileService(profiles, resumes)
+
+
+def job_run_repo(db: DbSession) -> JobRunRepository:
+    return JobRunRepository(db)
+
+
+def job_search_service(
+    profiles: Annotated[JobSearchProfileRepository, Depends(job_profile_repo)],
+    postings: Annotated[JobPostingRepository, Depends(job_posting_repo)],
+    matches: Annotated[JobMatchRepository, Depends(job_match_repo)],
+    runs: Annotated[JobRunRepository, Depends(job_run_repo)],
+) -> JobSearchService:
+    return JobSearchService(profiles, postings, matches, runs=runs)
 
 
 def agent_run_service(

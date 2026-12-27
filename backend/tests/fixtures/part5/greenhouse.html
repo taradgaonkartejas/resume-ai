@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><body>
+<form id="application_form">
+  <div class="field"><label for="first_name">First Name</label>
+    <input id="first_name" name="job_application[first_name]" type="text"></div>
+  <div class="field"><label for="last_name">Last Name</label>
+    <input id="last_name" name="job_application[last_name]" type="text"></div>
+  <div class="field"><label for="email">Email</label>
+    <input id="email" name="job_application[email]" type="text"></div>
+  <div class="field"><label for="phone">Phone</label>
+    <input id="phone" name="job_application[phone]" type="text"></div>
+  <div class="field"><label>Resume/CV
+    <input id="resume" name="job_application[resume]" type="file"></label></div>
+  <div class="field"><label for="linkedin">LinkedIn Profile</label>
+    <input id="linkedin" name="job_application[answers][]" type="text"></div>
+  <!-- one screening question the packet must answer, one it must SKIP -->
+  <div class="field"><label for="q_auth">Are you authorized to work in India?</label>
+    <input id="q_auth" name="job_application[answers][]" type="text"></div>
+  <div class="field"><label for="q_relocate">Willing to relocate to Mars?</label>
+    <input id="q_relocate" name="job_application[answers][]" type="text"></div>
+</form>
+<button id="submit_app">Submit Application</button>
+</body></html>

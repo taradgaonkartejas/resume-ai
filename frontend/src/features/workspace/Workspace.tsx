@@ -16,11 +16,13 @@ import { Button } from "@/components/ui/button";
 import { ExportButton } from "@/features/export/ExportButton";
 import { UserSwitcher } from "@/app/UserSwitcher";
 import { ThemeToggle } from "@/app/ThemeToggle";
+import { JobAlertsBell } from "@/app/JobAlertsBell";
 import { TemplateModal } from "@/features/templates/TemplateModal";
 import { ResumePreview } from "@/features/preview/ResumePreview";
 import { AnalysisPane } from "@/features/analysis/AnalysisPane";
 import { ChatPane } from "@/features/chat/ChatPane";
 import { TailorPane } from "@/features/tailor/TailorPane";
+import { JobsPane } from "@/features/jobs/JobsPane";
 import { TailorModal } from "@/features/tailor/TailorModal";
 import { useSearchParams } from "react-router-dom";
 import { useAppDispatch, useAppState, type LeftTab } from "@/lib/AppState";
@@ -46,6 +48,36 @@ import { cn } from "cn";
  * Left: Resume Analysis / Tailor Resume. Right: the live preview.
  * The centre chat pane is the remaining increment.
  */
+/** The three-mode tab strip, shared between the jobs frame and the analysis
+ * aside. Order = the owner's work loop: hunt FIRST, then analyse, then
+ * tailor for a posting (owner request 2026-11-09). Default without ?tab=
+ * stays "analysis" — the fresh-upload landing — until the owner flips it. */
+function TabButtons({ leftTab, setLeftTab }: { leftTab: LeftTab; setLeftTab: (t: LeftTab) => void }) {
+  
+  return (
+    <div className="flex shrink-0 items-center gap-1 border-b border-line-soft px-3 pt-2">
+      {(["jobs", "analysis", "tailor"] as const).map((t) => (
+        <button
+          key={t}
+          onClick={() => setLeftTab(t)}
+          className={
+            "-mb-px border-b-2 px-3 py-2 text-sm transition-colors " +
+            (leftTab === t
+              ? "border-brand font-semibold text-content"
+              : "border-transparent text-content-muted hover:text-content")
+          }
+        >
+          {t === "analysis"
+            ? "Resume Analysis"
+            : t === "tailor"
+              ? "Tailor Resume"
+              : "Jobs"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function Workspace() {
   const { activeUserId, modal, zoom, changedRefs, showChanges, baselineVersion } =
     useAppState();
@@ -57,7 +89,9 @@ export function Workspace() {
   // refresh keeps your place. Unknown values fall back to analysis rather
   // than rendering nothing.
   const [searchParams, setSearchParams] = useSearchParams();
-  const leftTab: LeftTab = searchParams.get("tab") === "tailor" ? "tailor" : "analysis";
+  const tabParam = searchParams.get("tab");
+  const leftTab: LeftTab =
+    tabParam === "tailor" || tabParam === "jobs" ? tabParam : "analysis";
   const setLeftTab = (tab: LeftTab) =>
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -175,6 +209,7 @@ export function Workspace() {
             <FileUp className="size-4" aria-hidden />
             Import resume
           </Button>
+          <JobAlertsBell />
           <ThemeToggle />
           <UserSwitcher />
         </div>
@@ -200,52 +235,68 @@ export function Workspace() {
           already hidden below 1280px, so this moves an existing boundary
           rather than introducing one. */}
       <main
-        className="grid min-h-0 flex-1 grid-cols-[minmax(560px,1.2fr)_minmax(0,1fr)]
-                   2xl:grid-cols-[minmax(560px,1.15fr)_minmax(340px,0.7fr)_minmax(0,1.1fr)]"
+        className={cn(
+          "grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]",
+          // Jobs tab takes the WHOLE width (owner request 2026-11-09: "hide
+          // AI assistance and resume preview when jobs is open, turn on when
+          // it's off"). The rail+detail split lives INSIDE JobsPane; chat
+          // and preview simply unmount below and remount on tab-out, state-
+          // intact timestamps doing the state-keeping work server-side.
+          leftTab === "jobs"
+            ? "grid-cols-[minmax(0,1fr)]"
+            : "grid-cols-[minmax(560px,1.2fr)_minmax(0,1fr)] 2xl:grid-cols-[minmax(560px,1.15fr)_minmax(340px,0.7fr)_minmax(0,1.1fr)]",
+        )}
       >
-        {/* left: the two working modes */}
-        <aside className="flex min-h-0 flex-col border-r border-line-soft bg-surface-1">
-          <div className="flex shrink-0 items-center gap-1 border-b border-line-soft px-3 pt-2">
-            {(["analysis", "tailor"] as const).map((t) => (
-              <button
-                key={t}
-                onClick={() => setLeftTab(t)}
-                className={
-                  "-mb-px border-b-2 px-3 py-2 text-sm transition-colors " +
-                  (leftTab === t
-                    ? "border-brand font-semibold text-content"
-                    : "border-transparent text-content-muted hover:text-content")
-                }
-              >
-                {t === "analysis" ? "Resume Analysis" : "Tailor Resume"}
-              </button>
-            ))}
+        {leftTab === "jobs" ? (
+          /* Jobs is its OWN FRAME (owner "rearrange code if we want",
+             2026-11-10), not a tenant of the analysis aside: a full-width
+             tab strip — LinkedIn's jobs sub-navbar — and JobsPane mounted
+             directly in main's bounded box, so the rail/detail scrollers
+             own exactly one level of flex chain each. Unmounts wholesale on
+             tab-out; match state comes back from the query cache. */
+          <div className="flex min-h-0 flex-col bg-surface-1">
+            <TabButtons leftTab={leftTab} setLeftTab={setLeftTab} />
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+              {/* JobsPane has its own empty-hint for "upload first", so it is
+                  not gated on the workspace's resume selection. */}
+              <JobsPane />
+            </div>
           </div>
+        ) : (
+          <>
+            {/* left: the two working modes */}
+            <aside className="flex min-h-0 flex-col border-r border-line-soft bg-surface-1">
+              <TabButtons leftTab={leftTab} setLeftTab={setLeftTab} />
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+                {!hasResume ? (
+                  <p className="px-1 py-8 text-center text-xs text-content-muted">
+                    Select a resume to analyse or tailor it.
+                  </p>
+                ) : leftTab === "analysis" ? (
+                  <AnalysisPane resumeId={resumeId} />
+                ) : (
+                  <TailorPane
+                    resumeId={resumeId}
+                    onStartTailoring={() => setTailorOpen(true)}
+                  />
+                )}
+              </div>
+            </aside>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
-            {!hasResume ? (
-              <p className="px-1 py-8 text-center text-xs text-content-muted">
-                Select a resume to analyse or tailor it.
-              </p>
-            ) : leftTab === "analysis" ? (
-              <AnalysisPane resumeId={resumeId} />
-            ) : (
-              <TailorPane
-                resumeId={resumeId}
-                onStartTailoring={() => setTailorOpen(true)}
-              />
-            )}
-          </div>
-        </aside>
+            {/* centre: AI chat — jobs mode hides it by owning the width */}
+            <ChatPane resumeId={resumeId} />
+          </>
+        )}
 
-        {/* centre: AI chat */}
-        <ChatPane resumeId={resumeId} />
-
-        {/* right: live preview. Hidden below 2xl, and that breakpoint MUST
-            match the grid's third column above — showing this section while
-            the grid still has two columns would stack it into the chat
-            column instead of beside it. */}
-        <section className="hidden min-h-0 flex-col 2xl:flex">
+        {/* right: live preview — hidden below 2xl, and UNMOUNTED while the
+            Jobs tab owns the width (owner request 2026-11-09; Tailwind v4's
+            important modifier is a suffix, and the `!hidden`-prefix attempt
+            briefly stacked the preview UNDER the feed on their wide
+            screen — conditional rendering carries no class precedence to
+            get wrong). The preview remounts on tab-out: template/zoom live
+            in AppState, so nothing user-set is lost. */}
+        {leftTab !== "jobs" && (
+          <section className="hidden min-h-0 flex-col 2xl:flex">
           <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-surface-1 px-4 py-2">
             <span className="text-xs text-content-muted">Live preview</span>
             <button
@@ -392,7 +443,8 @@ export function Workspace() {
               />
             )}
           </div>
-        </section>
+          </section>
+        )}
       </main>
 
       {/* The import modal is hoisted to App: it is reachable from both the

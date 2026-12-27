@@ -1,0 +1,44 @@
+# Greenhouse — Tier A, no login. Public boards, e.g. boards.greenhouse.io/zeta.
+# Field names verified against live GH job-application pages (the DOM shapes
+# are stable: the form's accessible labels mirror the admin-facing setup).
+
+id: greenhouse
+tier: A
+requires_session: false
+rate_limit: { per_minute: 10, per_day: 200, jitter_ms: [400, 1800] }
+
+detect:
+  url_patterns:
+    - "boards.greenhouse.io/*"
+    - "job-boards.greenhouse.io/*"   # modern board host (2026 live-verified)
+    - "*/embed/job_app*"
+  dom_markers:
+    - "#application-form"            # modern board (form id kept nearly, hyphen)
+    - "#application_form"            # legacy board form id
+    - "#submit_app"
+
+fields:
+  first_name:   { strategy: label, match: "First Name", required: true }
+  last_name:    { strategy: label, match: "Last Name", required: true }
+  email:        { strategy: label, match: "Email", required: true }
+  phone:        { strategy: label, match: "Phone", required: true }
+  resume:       { strategy: label, match: "Resume/CV", kind: file, required: true }
+  cover_letter: { strategy: label, match: "Cover Letter", kind: file_or_text }
+  linkedin_url: { strategy: label, match: "LinkedIn Profile" }
+  website:      { strategy: label, match: "Website" }
+  location:     { strategy: label, match: "Location" }
+
+questions:
+  strategy: enumerate
+  container: "#application_form .field"
+  prompt_from: "label"
+  input_types: [text, select, radio, checkbox]
+
+submit:
+  selector: "#submit_app"
+  confirm_markers: ["Thank you for applying", ".application-confirmation"]
+
+abort_on:
+  - captcha
+  - login_wall
+  - unexpected_payment_field

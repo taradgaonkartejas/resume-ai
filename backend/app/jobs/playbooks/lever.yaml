@@ -1,0 +1,42 @@
+# Lever — Tier A, no login. Public boards, e.g. jobs.lever.co/zeta.
+# Lever's posting page + /apply forms share the same container classes
+# (list-content for questions, application-form for the base block).
+
+id: lever
+tier: A
+requires_session: false
+rate_limit: { per_minute: 10, per_day: 200, jitter_ms: [400, 1800] }
+
+detect:
+  url_patterns:
+    - "jobs.lever.co/*"
+  dom_markers:
+    - ".posting-apply"
+    - ".application-form"
+
+fields:
+  full_name:    { strategy: label, match: "Full name", required: true }
+  email:        { strategy: label, match: "Email", required: true }
+  phone:        { strategy: label, match: "Phone" }
+  resume:       { strategy: label, match: "Resume", kind: file, required: true }
+  linkedin_url: { strategy: label, match: "LinkedIn" }
+  twitter:      { strategy: label, match: "Twitter" }
+  github:       { strategy: label, match: "GitHub" }
+  portfolio:    { strategy: label, match: "Portfolio" }
+  other_url:    { strategy: label, match: "Other website" }
+  location:     { strategy: label, match: "Current location" }
+
+questions:
+  strategy: enumerate
+  container: ".application-question, .custom-questions .field"
+  prompt_from: "label"
+  input_types: [text, select, radio, checkbox]
+
+submit:
+  selector: "button.template-btn-submit, #btn-submit"
+  confirm_markers: ["Thank you for your interest", ".application-confirmation"]
+
+abort_on:
+  - captcha
+  - login_wall
+  - unexpected_payment_field

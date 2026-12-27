@@ -473,3 +473,27 @@
     color: var(--brand-on-fill);
   }
 }
+
+/* ---- Jobs split-view scrollbars (owner request 2026-11-10) ----
+   LinkedIn's rail and detail scroll INDEPENDENTLY and say so with a thin,
+   theme-aware scrollbar on each. Scoped to .jobs-scroll so the rest of the
+   app keeps native rendering. WebKit gets styled thumbs; Firefox gets
+   scrollbar-width/color — same intent on both engines. */
+.jobs-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-line-soft) 90%, transparent) transparent;
+}
+.jobs-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.jobs-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-line-soft) 90%, transparent);
+  border-radius: 4px;
+}
+.jobs-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--color-content-muted);
+}
+.jobs-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}

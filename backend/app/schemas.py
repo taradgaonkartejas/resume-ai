@@ -435,3 +435,246 @@ class DeleteOut(BaseModel):
 class MessageOut(BaseModel):
     detail: str
     data: Any | None = None
+
+
+# ---------- job search profiles (PART-02; DESIGN-JOBS §4/§8) ----------
+class JobProfileOut(BaseModel):
+    """Search targets derived from a resume, editable afterwards.
+
+    `seniority` is COMPUTED from the stored experience_years at read time
+    (seniority_for_years) — never stored, never taken from the model: years
+    are the fact and a fact is not overridable by prose.
+    """
+
+    model_config = ORM
+    id: uuid.UUID
+    resume_id: uuid.UUID | None
+    titles: list[str] = Field(default_factory=list)
+    must_have_skills: list[str] = Field(default_factory=list)
+    nice_to_have_skills: list[str] = Field(default_factory=list)
+    locations: list[str] = Field(default_factory=list)
+    remote_pref: str
+    min_salary: int | None = None
+    currency: str
+    experience_years: float
+    exclude_companies: list[str] = Field(default_factory=list)
+    exclude_keywords: list[str] = Field(default_factory=list)
+    is_user_edited: bool
+    is_active: bool
+    # Not an ORM column: computed by the route from experience_years AFTER
+    # validation (see class docstring). Default keeps model_validate honest.
+    seniority: str = ""
+    updated_at: datetime
+
+
+class JobProfilePatchIn(BaseModel):
+    """Only editable fields are present; unknown keys are ignored by the
+    service's _EDITABLE set rather than 422-ing, so the UI can PATCH a whole
+    form state and the server keeps what it owns."""
+
+    model_config = ConfigDict(extra="ignore")
+    titles: list[str] | None = None
+    must_have_skills: list[str] | None = None
+    nice_to_have_skills: list[str] | None = None
+    locations: list[str] | None = None
+    remote_pref: Literal["onsite", "hybrid", "remote", "any"] | None = None
+    min_salary: int | None = None
+    currency: str | None = None
+    experience_years: float | None = None
+    exclude_companies: list[str] | None = None
+    exclude_keywords: list[str] | None = None
+    is_active: bool | None = None
+
+
+# ---------- job search + matches (PART-03; DESIGN-JOBS §8) ----------
+class SourceStatusOut(BaseModel):
+    """Per-adapter outcome — a degraded source is shown, not hidden."""
+
+    source: str
+    count: int = 0
+    error: str = ""
+
+
+class JobSearchOut(BaseModel):
+    profile_id: str
+    postings_fetched: int
+    matches_created: int
+    matches_updated: int
+    sources: list[SourceStatusOut] = Field(default_factory=list)
+
+
+class JobSearchQueued(BaseModel):
+    """PART-04 queue contract: POST search answers 202 + run_id; the actual
+    outcome lives on the run row the frontend polls."""
+
+    run_id: str
+
+
+class JobRunOut(BaseModel):
+    """The poll record — §10 says the column names ARE the wire fields:
+    counts per source and errors, never a summary invented for the UI."""
+
+    run_id: str
+    kind: str
+    status: str  # queued | running | done | failed
+    counts_per_source: dict[str, int] = Field(default_factory=dict)
+    errors: list[dict] = Field(default_factory=list)
+    attempt_count: int = 0
+    created_at: str
+    updated_at: str
+    heartbeat_at: str | None = None
+
+
+class JobAlertItemOut(BaseModel):
+    """One newly found relevant match, with enough to show it in the bell
+    and to deep-link into the resume's Jobs tab."""
+
+    match_id: str
+    profile_id: str
+    posting_id: str = ""
+    resume_id: str | None = None
+    title: str
+    company: str
+    location: str = ""
+    score: int
+    matched_keywords: list[str] = Field(default_factory=list)
+    url: str = ""
+    found_at: str
+
+
+class JobAlertsOut(BaseModel):
+    """New relevant matches since `since`, across all the user's profiles.
+    `count` is the full total; `items` is capped, best score first. Needs a
+    must-have skill match and counts each posting once (see the service)."""
+
+    count: int
+    min_score: int
+    checked_at: str
+    items: list[JobAlertItemOut] = Field(default_factory=list)
+
+
+class JobPostingSummaryOut(BaseModel):
+    """The posting fields the feed card+panel read — not the whole row."""
+
+    model_config = ORM
+    id: uuid.UUID
+    source: str
+    url: str
+    apply_url: str
+    apply_kind: str
+    ats_vendor: str = ""  # which ATS when classified (drives the Apply label)
+    title: str
+    company_name_raw: str
+    location: str
+    remote_type: str
+    description_text: str
+    salary_min: int | None = None
+    salary_max: int | None = None
+    salary_currency: str = ""
+    salary_is_predicted: bool = False
+    posted_at: datetime | None = None
+    seen_on: list[str] = Field(default_factory=list)
+
+
+class JobMatchOut(BaseModel):
+    """Score ring + badges + status; everything the JobCard reads."""
+
+    model_config = ORM
+    id: uuid.UUID
+    profile_id: uuid.UUID
+    posting_id: uuid.UUID
+    score: int
+    breakdown: dict = Field(default_factory=dict)  # wire name: score_breakdown
+    matched_keywords: list[str] = Field(default_factory=list)
+    gap_keywords: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+    status: str
+    dismissed_reason: str = ""
+    seniority: str = ""  # computed at the route from the profile's years
+    posting: JobPostingSummaryOut
+    # Set by the cross-resume feed (GET /job-matches): which resume this job
+    # matched best through. Empty on the per-profile feed.
+    resume_id: uuid.UUID | None = None
+    resume_title: str = ""
+
+    @classmethod
+    def from_models(cls, match, seniority: str = "") -> "JobMatchOut":
+        out = cls.model_validate(match)
+        out.seniority = seniority
+        out.breakdown = match.score_breakdown or {}
+        return out
+
+
+class JobWatchProfileOut(BaseModel):
+    profile_id: str
+    resume_id: str
+    resume_title: str = ""
+    is_active: bool
+
+
+class JobWatchOut(BaseModel):
+    """The Jobs screen header: one watch switch across the user's resumes."""
+
+    enabled: bool
+    profiles: list[JobWatchProfileOut] = Field(default_factory=list)
+    last_checked_at: str | None = None
+    running: bool = False
+
+
+class JobWatchIn(BaseModel):
+    enabled: bool
+
+
+class JobSearchAllQueued(BaseModel):
+    """POST /job-search: one run per resume (in-flight runs reused)."""
+
+    run_ids: list[str] = Field(default_factory=list)
+    throttled: int = 0  # resumes searched under a minute ago, skipped
+
+
+class JobMatchPatchIn(BaseModel):
+    """Status transitions are all the feed is allowed to change, and
+    dismissals carry a one-click reason that folds back into the profile."""
+
+    status: Literal["new", "shortlisted", "dismissed"]
+    dismissed_reason: Literal[
+        "", "not_a_fit", "wrong_company", "wrong_location", "wrong_level", "other"
+    ] = ""
+
+
+# ---- answer bank (task A1) -------------------------------------------------
+class AnswerOut(BaseModel):
+    """One answer-bank row: a catalog slot (answered or not) or a custom
+    question the user answered once. `value` is the user's own text; the UI
+    masks it when `sensitive`."""
+
+    key: str
+    label: str
+    kind: str = "text"
+    sensitive: bool = False
+    hint: str = ""
+    custom: bool = False
+    value: str = ""
+    has_value: bool = False
+    attested_at: str | None = None
+
+
+class AnswerSaveIn(BaseModel):
+    value: str
+    # Set for a question outside the catalog (PUT key is then ignored).
+    question: str | None = None
+
+
+class AnswerResolveIn(BaseModel):
+    questions: list[str] = Field(default_factory=list, max_length=200)
+
+
+class AnswerResolutionOut(BaseModel):
+    question: str
+    status: Literal["answered", "missing", "ambiguous", "unknown"]
+    key: str = ""
+    label: str = ""
+    value: str = ""
+    sensitive: bool = False
+    source: str = ""  # "bank" when answered; never anything else
+    candidates: list[str] = Field(default_factory=list)

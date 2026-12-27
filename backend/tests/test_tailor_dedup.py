@@ -136,7 +136,7 @@ class TestTheServiceImplementsIt:
 
         from app.services import tailoring_service
 
-        src = pathlib.Path(tailoring_service.__file__).read_text()
+        src = pathlib.Path(tailoring_service.__file__).read_text(encoding="utf-8")
         assert "first_for_ref" in src
         assert "merged" in src
 

@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   useMutation,
   useQuery,
@@ -6,7 +7,9 @@ import {
 } from "@tanstack/react-query";
 import {
   analysisService,
+  answerService,
   chatService,
+  jobService,
   resumeService,
   suggestionService,
   tailorService,
@@ -15,6 +18,7 @@ import {
   versionService,
   type ChatHistoryOut,
   type ChatMessageOut,
+  type JobMatchPatchIn,
   type ResumeOut,
   type StructuredData,
   type TailorIn,
@@ -42,6 +46,9 @@ export const keys = {
   suggestions: (sessionId: string) => ["suggestions", sessionId] as const,
   chat: (id: string) => ["chat", id] as const,
   versions: (id: string) => ["versions", id] as const,
+  jobMatches: (profileId: string, status: string, minScore: number) =>
+    ["job-matches", profileId, status, minScore] as const,
+  jobProfile: (profileId: string) => ["job-profile", profileId] as const,
 };
 
 /* ---------- reads ---------- */
@@ -274,9 +281,9 @@ export function useSuggestions(resumeId: string | null, sessionId: string | null
 /**
  * Start a tailoring session.
  *
- * This forks server-side by default, so the returned session's resume_id is
- * a NEW resume — callers must navigate to it rather than assuming the id
- * they passed in.
+ * In place by default; with `fork: true` the session's resume_id is a NEW
+ * resume. Callers navigate to session.resume_id either way rather than
+ * assuming the id they passed in.
  */
 export function useStartTailoring(
   options?: UseMutationOptions<TailorSessionOut, Error, StartTailorVars>,
@@ -644,5 +651,173 @@ export function useSendMessage(resumeId: string | null) {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: keys.chat(resumeId ?? "none") });
     },
+  });
+}
+
+/* ---------- jobs: search + feed (PART-03) ---------- */
+
+/** Feed read. Filters ride in the key so two filter states never share a
+ *  cache entry; the server applies the same filters. */
+export function useJobMatches(
+  profileId: string | null,
+  status: string[] | null,
+  minScore: number,
+) {
+  const statusKey = (status ?? []).join(",");
+  return useQuery({
+    queryKey: keys.jobMatches(profileId ?? "none", statusKey, minScore),
+    queryFn: () =>
+      jobService.matches(profileId!, { status: status ?? undefined, minScore }),
+    enabled: Boolean(profileId),
+  });
+}
+
+/** Manual search nudge → 202 + run_id (PART-04). The 429 rate-limit is a
+ *  FEATURE, not an error to hide — the caller renders the detail verbatim
+ *  (it explains the nightly scheduler owns coverage). The pane tracks the
+ *  returned run_id and polls useJobRun until the worker lands the feed. */
+export function useJobSearch(profileId: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => jobService.search(profileId!),
+    onSuccess: (data) => qc.setQueryData(["job-run", data.run_id], {
+      run_id: data.run_id,
+      status: "queued",
+      counts_per_source: {},
+      errors: [],
+    }),
+  });
+}
+
+/** Poll the durable run row — mirrors the Resume.parse_status cadence so
+ *  there is exactly ONE polling convention in the app. Stops itself the
+ *  moment the run leaves queued/running, then hands the feed back. */
+export function useJobRun(runId: string | null, onDone?: () => void) {
+  const doneRef = useRef<string | null>(null);
+  return useQuery({
+    queryKey: ["job-run", runId],
+    queryFn: async () => {
+      const run = await jobService.getRun(runId!);
+      if (
+        (run.status === "done" || run.status === "failed") &&
+        doneRef.current !== run.run_id
+      ) {
+        doneRef.current = run.run_id;
+        onDone?.();
+      }
+      return run;
+    },
+    enabled: Boolean(runId),
+    refetchInterval: (q) => {
+      const status = q.state.data?.status;
+      return status === "queued" || status === "running" ? 1200 : false;
+    },
+    placeholderData: (prev) => prev,
+    staleTime: 0,
+  });
+}
+
+/** shortlist/dismiss/undo. On success the feed row is replaced in place —
+ *  a full refetch loses scroll; server truth lands on settle anyway. */
+export function usePatchJobMatch() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ matchId, body }: { matchId: string; body: JobMatchPatchIn }) =>
+      jobService.patchMatch(matchId, body),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["job-matches"] });
+      // Dismiss-with-reason folds into exclude_* — the profile the editor
+      // shows just changed under it.
+      qc.invalidateQueries({ queryKey: ["job-profile"] });
+      // A dismissed job leaves the header bell now, not on its next poll.
+      qc.invalidateQueries({ queryKey: ["job-alerts"] });
+    },
+  });
+}
+
+/** The watcher's alert feed for the header bell. Polls once a minute (the
+ *  scheduler ticks every two), keyed by user + cursor so switching persona
+ *  or marking alerts seen refetches immediately. A 404 means the jobs
+ *  feature is off on this deployment: stop polling and render nothing. */
+export function useJobAlerts(userId: string | null, since: string | null, limit = 10) {
+  return useQuery({
+    queryKey: ["job-alerts", userId, since, limit],
+    queryFn: () => jobService.alerts(since, limit),
+    enabled: Boolean(userId),
+    refetchInterval: (q) =>
+      q.state.error instanceof ApiError && q.state.error.status === 404 ? false : 60_000,
+    refetchIntervalInBackground: true,
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** The Jobs screen feed: every resume's matches, each job once. Shares the
+ *  "job-matches" prefix so dismiss/shortlist invalidation refreshes it. */
+export function useAllJobMatches(userId: string | null) {
+  return useQuery({
+    queryKey: ["job-matches", "all", userId],
+    queryFn: () => jobService.allMatches(),
+    enabled: Boolean(userId),
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+  });
+}
+
+/** Watch state for the Jobs header. Polls every 3 s while a search runs (so
+ *  the feed refreshes the moment it lands), otherwise once a minute so the
+ *  "checked N min ago" line follows the background watcher. */
+export function useJobWatch(userId: string | null) {
+  return useQuery({
+    queryKey: ["job-watch", userId],
+    queryFn: jobService.getWatch,
+    enabled: Boolean(userId),
+    refetchInterval: (q) => (q.state.data?.running ? 3_000 : 60_000),
+    retry: (count, err) => !(err instanceof ApiError && err.status === 404) && count < 2,
+  });
+}
+
+export function useSetJobWatch() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) => jobService.setWatch(enabled),
+    onSuccess: (data) => {
+      qc.setQueriesData({ queryKey: ["job-watch"] }, data);
+      qc.invalidateQueries({ queryKey: ["job-profile"] });
+    },
+  });
+}
+
+/** "Refresh now": one run per resume; the watch poll then tracks them. */
+export function useSearchAllJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: jobService.searchAll,
+    onSettled: () => qc.invalidateQueries({ queryKey: ["job-watch"] }),
+  });
+}
+
+/** The answer bank (task A1). */
+export function useAnswers(userId: string | null) {
+  return useQuery({
+    queryKey: ["answers", userId],
+    queryFn: answerService.list,
+    enabled: Boolean(userId),
+  });
+}
+
+export function useSaveAnswer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { key: string; value: string; question?: string }) =>
+      answerService.save(v.key, v.value, v.question),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["answers"] }),
+  });
+}
+
+export function useDeleteAnswer() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (key: string) => answerService.remove(key),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["answers"] }),
   });
 }

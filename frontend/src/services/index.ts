@@ -1,5 +1,6 @@
 /**
- * Service layer — one module per backend router, covering all 28 operations.
+ * Service layer — one module per backend router (32 operations since the
+ * job-profile routes landed in PART-02).
  *
  * Layering, deliberately strict:
  *
@@ -28,5 +29,8 @@ export { chatService } from "./chatService";
 export { versionService } from "./versionService";
 export { exportService } from "./exportService";
 export { systemService } from "./systemService";
+export { jobProfileService } from "./jobProfileService";
+export { jobService } from "./jobService";
+export { answerService } from "./answerService";
 
 export * from "./types";

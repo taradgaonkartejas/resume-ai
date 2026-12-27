@@ -655,6 +655,171 @@ export interface JobDescriptionOut {
   extracted_keywords: string[];
 }
 
+/* ---------- job search profiles (PART-02) ---------- */
+
+export interface JobProfileOut {
+  id: string;
+  resume_id: string | null;
+  titles: string[];
+  must_have_skills: string[];
+  nice_to_have_skills: string[];
+  locations: string[];
+  remote_pref: "onsite" | "hybrid" | "remote" | "any";
+  min_salary: number | null;
+  currency: string;
+  experience_years: number;
+  exclude_companies: string[];
+  exclude_keywords: string[];
+  is_user_edited: boolean;
+  is_active: boolean;
+  /** Band computed from experience_years by the backend, never stored. */
+  seniority: string;
+  updated_at: string;
+}
+
+export interface JobProfilePatchIn {
+  titles?: string[];
+  must_have_skills?: string[];
+  nice_to_have_skills?: string[];
+  locations?: string[];
+  remote_pref?: "onsite" | "hybrid" | "remote" | "any";
+  min_salary?: number | null;
+  currency?: string;
+  experience_years?: number;
+  exclude_companies?: string[];
+  exclude_keywords?: string[];
+  is_active?: boolean;
+}
+
+/** PART-03 --------------------------------------------- job search + feed
+ * Rows mirror backend/app/schemas.py (SourceStatusOut … JobMatchPatchIn).
+ * A degraded source is data, not an exception — `error` rides on the
+ * SourceStatusOut so the feed can SAY "Remotive unreachable" instead of
+ * silently shrinking. */
+
+export interface SourceStatusOut {
+  source: string;
+  count: number;
+  error: string;
+}
+
+export interface JobSearchOut {
+  profile_id: string;
+  postings_fetched: number;
+  matches_created: number;
+  matches_updated: number;
+  sources: SourceStatusOut[];
+}
+
+/** PART-04: POST search is 202 + run_id; outcome lives on the run row. */
+export interface JobSearchQueued {
+  run_id: string;
+}
+
+/** The poll record (mirrors JobRunOut): counts per source + errors ride
+ *  along so a failing source is visible, never silent. */
+export interface JobRunOut {
+  run_id: string;
+  kind: string;
+  status: "queued" | "running" | "done" | "failed";
+  counts_per_source: Record<string, number>;
+  errors: { source: string; error: string }[];
+  attempt_count: number;
+  created_at: string;
+  updated_at: string;
+  heartbeat_at: string | null;
+}
+
+/** One newly found relevant match (mirrors JobAlertItemOut). */
+export interface JobAlertItemOut {
+  match_id: string;
+  profile_id: string;
+  posting_id: string;
+  resume_id: string | null;
+  title: string;
+  company: string;
+  location: string;
+  score: number;
+  matched_keywords: string[];
+  url: string;
+  found_at: string;
+}
+
+/** GET /api/job-alerts — the watcher's new-relevant-jobs feed. */
+export interface JobAlertsOut {
+  count: number;
+  min_score: number;
+  checked_at: string;
+  items: JobAlertItemOut[];
+}
+
+export interface JobPostingSummaryOut {
+  id: string;
+  source: string;
+  url: string;
+  apply_url: string;
+  apply_kind: string;
+  ats_vendor: string;
+  title: string;
+  company_name_raw: string;
+  location: string;
+  remote_type: string;
+  description_text: string;
+  salary_min: number | null;
+  salary_max: number | null;
+  salary_currency: string;
+  /** Free-text salary parsed into numbers — a guess, and the card says so. */
+  salary_is_predicted: boolean;
+  posted_at: string | null;
+  seen_on: string[];
+}
+
+export interface JobMatchOut {
+  id: string;
+  profile_id: string;
+  posting_id: string;
+  score: number;
+  /** Wire name for the ORM's score_breakdown: must_have/title/nice/location. */
+  breakdown: Record<string, number>;
+  matched_keywords: string[];
+  gap_keywords: string[];
+  reasoning: string;
+  status: "new" | "shortlisted" | "dismissed";
+  dismissed_reason: string;
+  /** Band computed route-side from profile years; never stored. */
+  seniority: string;
+  posting: JobPostingSummaryOut;
+  /** Cross-resume feed only: the resume this job matched best through. */
+  resume_id?: string | null;
+  resume_title?: string;
+}
+
+/** GET/PUT /api/job-watch — one watch switch across the user's resumes. */
+export interface JobWatchOut {
+  enabled: boolean;
+  profiles: { profile_id: string; resume_id: string; resume_title: string; is_active: boolean }[];
+  last_checked_at: string | null;
+  running: boolean;
+}
+
+/** POST /api/job-search — one run per resume; in-flight runs reused. */
+export interface JobSearchAllQueued {
+  run_ids: string[];
+  throttled: number;
+}
+
+export type DismissedReason =
+  | "not_a_fit"
+  | "wrong_company"
+  | "wrong_location"
+  | "wrong_level"
+  | "other";
+
+export interface JobMatchPatchIn {
+  status: "new" | "shortlisted" | "dismissed";
+  dismissed_reason?: DismissedReason | "";
+}
+
 export interface AgentRunOut {
   id: string;
   thread_id: string;
@@ -715,3 +880,29 @@ export const DEFAULT_DESIGN_TOKENS: DesignTokens = {
   icons: false,
   edu_lead: "degree",
 };
+
+/** One answer-bank row (mirrors AnswerOut). `value` is the user's own
+ *  text; the UI masks it when `sensitive` (CTC). */
+export interface AnswerOut {
+  key: string;
+  label: string;
+  kind: "text" | "yes_no" | "number" | string;
+  sensitive: boolean;
+  hint: string;
+  custom: boolean;
+  value: string;
+  has_value: boolean;
+  attested_at: string | null;
+}
+
+/** A form question against the bank (mirrors AnswerResolutionOut). */
+export interface AnswerResolutionOut {
+  question: string;
+  status: "answered" | "missing" | "ambiguous" | "unknown";
+  key: string;
+  label: string;
+  value: string;
+  sensitive: boolean;
+  source: "bank" | "";
+  candidates: string[];
+}

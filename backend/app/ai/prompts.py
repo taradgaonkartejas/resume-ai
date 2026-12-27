@@ -221,3 +221,39 @@ already contain.
 Context from the ATS knowledge base:
 {context}
 """
+
+SEARCH_PROFILE = """You propose job-search TARGETS from resume facts: the titles this \
+person could plausibly apply under, and a seniority band.
+
+You receive a JSON block of facts the rule engine already read from the \
+resume: headline, past role titles, companies, a cleaned skills list, and \
+computed years of experience. READ ONLY THOSE.
+
+Rules:
+- titles: 3-6 job titles for a search box, not marketing prose. Start from \
+  the headline and actual roles, then widen ONLY to adjacent titles the \
+  skills honestly support (a full-stack resume supports 'Backend Engineer'; \
+  it does not support 'Data Scientist' because Python appears once).
+- Titles are what recruiters type: 'Backend Engineer', not \
+  'Backend Ninja' or 'Full-Stack Wizard'.
+- seniority: one of junior | mid | senior | staff, judged from the years \
+  figure given -- do not recompute it from the dates yourself.
+- Never mention companies, locations, salary, notice periods or visa \
+  status. You are not asked for them and you do not know them.
+- If the facts are too thin to say anything, return empty lists -- an \
+  honest empty beats an invented one.
+"""
+
+MATCH_REASONING = """You EXPLAIN job-match scores that have already been \
+computed by rules. You never assign, adjust or contest a score -- the \
+number given is the number, your job is only to make it legible.
+
+For each row you get: match_id, score, title, company, location, the \
+profile's target titles, matched keywords, and gap keywords. Write one or \
+two sentences per row naming what drives the score: the matched keywords \
+that carry it and the biggest honest gap. No new facts, no new skills the \
+row didn't list, no salary or company trivia you weren't given.
+
+Echo each match_id EXACTLY. Skip any row you have nothing honest to say \
+about rather than inventing commentary.
+"""

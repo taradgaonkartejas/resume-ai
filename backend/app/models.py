@@ -338,3 +338,350 @@ class AgentRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     __table_args__ = (Index("ix_agent_runs_user_thread", "user_id", "thread_id"),)
+
+
+# ---------------------------------------------------------------------------
+# Job Discovery & Auto-Apply (DESIGN-JOBS.md §4, §7, §10).
+#
+# Everything below is deliberately INERT: schema plus flags, no services or
+# routers (docs/jobs/steps/PART-01.md). The two tables whose shape carries a
+# design decision — AnswerBankEntry and SourceAccount — keep the design's
+# own docstrings so the reasoning survives next to the columns it protects.
+# ---------------------------------------------------------------------------
+
+
+class JobSearchProfile(Base):
+    """What to look for, DERIVED from a resume but editable.
+
+    Generated once from structured_data, then owned by the user. Kept separate
+    from Resume because the search you want is not always the resume you have:
+    a backend engineer may be hunting platform roles. Regenerating must never
+    silently discard the user's edits -- hence `is_user_edited`.
+    """
+
+    __tablename__ = "job_search_profiles"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # Nullable + SET NULL: the search survives the resume it was derived from.
+    resume_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("resumes.id", ondelete="SET NULL"), nullable=True
+    )
+    titles: Mapped[list] = mapped_column(JSONType, default=list)
+    must_have_skills: Mapped[list] = mapped_column(JSONType, default=list)
+    nice_to_have_skills: Mapped[list] = mapped_column(JSONType, default=list)
+    locations: Mapped[list] = mapped_column(JSONType, default=list)
+    remote_pref: Mapped[str] = mapped_column(String(20), default="any")
+    min_salary: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    currency: Mapped[str] = mapped_column(String(8), default="INR")
+    experience_years: Mapped[float] = mapped_column(Float, default=0.0)
+    exclude_companies: Mapped[list] = mapped_column(JSONType, default=list)
+    exclude_keywords: Mapped[list] = mapped_column(JSONType, default=list)
+    is_user_edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+
+class Company(Base):
+    """ATS registry. This is what makes Tier A crawlable at all."""
+
+    __tablename__ = "companies"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(200))
+    normalized_name: Mapped[str] = mapped_column(String(200), index=True)
+    website: Mapped[str] = mapped_column(String(400), default="")
+    careers_url: Mapped[str] = mapped_column(String(400), default="")
+    ats_vendor: Mapped[str] = mapped_column(String(40), default="")
+    # Public board token for the vendor's endpoint (e.g. "acme" in
+    # boards.greenhouse.io/acme) — a locator, NOT a credential.
+    ats_token: Mapped[str] = mapped_column(String(120), default="")
+    last_crawled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    crawl_status: Mapped[str] = mapped_column(String(20), default="never")
+
+
+class JobPosting(Base):
+    """One posting, canonical. NOT one row per source — see dedup in §4."""
+
+    __tablename__ = "job_postings"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    source: Mapped[str] = mapped_column(String(40))
+    source_job_id: Mapped[str] = mapped_column(String(120), default="")
+    url: Mapped[str] = mapped_column(String(600))
+    apply_url: Mapped[str] = mapped_column(String(600), default="")
+    apply_kind: Mapped[str] = mapped_column(String(20), default="unknown")
+    ats_vendor: Mapped[str] = mapped_column(String(40), default="")
+    title: Mapped[str] = mapped_column(String(240))
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
+    )
+    company_name_raw: Mapped[str] = mapped_column(String(240), default="")
+    location: Mapped[str] = mapped_column(String(200), default="")
+    remote_type: Mapped[str] = mapped_column(String(20), default="")
+    description_text: Mapped[str] = mapped_column(Text, default="")
+    description_html: Mapped[str] = mapped_column(Text, default="")
+    salary_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    salary_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    salary_currency: Mapped[str] = mapped_column(String(8), default="")
+    salary_is_predicted: Mapped[bool] = mapped_column(Boolean, default=False)
+    posted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    # Dedup pass 3 (§4: pgvector cosine > 0.93 on the description embedding,
+    # same company) needs somewhere to live; nullable so the column costs
+    # nothing until Part 4 starts filling it, and every durable shape lands
+    # in the one Part-1 migration rather than a follow-up.
+    description_embedding: Mapped[list | None] = mapped_column(
+        EmbeddingType, nullable=True
+    )
+    # Provenance after merge: which sources this canonical row was seen on.
+    seen_on: Mapped[list] = mapped_column(JSONType, default=list)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+    is_stale: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    matches: Mapped[list["JobMatch"]] = relationship(
+        back_populates="posting", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        # Same job ID from the same source twice = one row, updated.
+        Index("ix_job_postings_source_job", "source", "source_job_id", unique=True),
+    )
+
+
+class JobMatch(Base):
+    """profile x posting. Reuses the tailoring keyword machinery."""
+
+    __tablename__ = "job_matches"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("job_search_profiles.id", ondelete="CASCADE"), index=True
+    )
+    posting_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("job_postings.id", ondelete="CASCADE"), index=True
+    )
+    score: Mapped[int] = mapped_column(Integer, default=0)  # RULE ENGINE, not the LLM
+    score_breakdown: Mapped[dict] = mapped_column(JSONType, default=dict)
+    matched_keywords: Mapped[list] = mapped_column(JSONType, default=list)
+    gap_keywords: Mapped[list] = mapped_column(JSONType, default=list)
+    # The LLM writes THIS field, never the number (DESIGN-JOBS §5).
+    reasoning: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(
+        String(20), default="new", index=True
+    )  # new | shortlisted | dismissed | queued | applied
+    dismissed_reason: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+    posting: Mapped["JobPosting"] = relationship(back_populates="matches")
+
+    __table_args__ = (
+        Index("ix_job_matches_profile_posting", "profile_id", "posting_id", unique=True),
+    )
+
+
+class Application(Base):
+    """The state machine. One row per (user, posting) — unique index.
+
+    State machine in DESIGN-JOBS §4. `awaiting_review` and `needs_input` are
+    durable graph interrupts, not polling states; `blocked` is
+    terminal-until-user-acts: a CAPTCHA is never retried automatically and
+    never solved (§7).
+    """
+
+    __tablename__ = "applications"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # NO CASCADE here (PART-01 don't): a stale posting must never delete the
+    # record that you applied to it — same reasoning as DESIGN.md §4.2.1.
+    posting_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("job_postings.id", ondelete="RESTRICT"), index=True
+    )
+    match_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("job_matches.id", ondelete="SET NULL"), nullable=True
+    )
+    # The TAILORED FORK actually sent (Part 6 forks, never edits in place).
+    resume_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("resumes.id", ondelete="SET NULL"), nullable=True
+    )
+    tailoring_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tailoring_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    cover_letter: Mapped[str] = mapped_column(Text, default="")
+    # [{question, answer, source: bank|user|skipped}] — never source: model.
+    answers: Mapped[list] = mapped_column(JSONType, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    confirmation_ref: Mapped[str] = mapped_column(String(200), default="")
+    evidence_keys: Mapped[list] = mapped_column(JSONType, default=list)
+    failure_reason: Mapped[str] = mapped_column(Text, default="")
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+    events: Mapped[list["ApplicationEvent"]] = relationship(
+        back_populates="application", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        # Double-applying is structurally impossible, not a service-layer
+        # convention (PART-01 done-when).
+        Index("ix_applications_user_posting", "user_id", "posting_id", unique=True),
+    )
+
+
+class ApplicationEvent(Base):
+    """Append-only. Mirrors AgentRun's role: makes 'why did this fail' answerable."""
+
+    __tablename__ = "application_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    application_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("applications.id", ondelete="CASCADE"), index=True
+    )
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    kind: Mapped[str] = mapped_column(String(40))
+    detail: Mapped[dict] = mapped_column(JSONType, default=dict)
+    screenshot_key: Mapped[str] = mapped_column(String(400), default="")
+
+    application: Mapped["Application"] = relationship(back_populates="events")
+
+
+class AnswerBankEntry(Base):
+    """The answer bank — why the model must never guess (DESIGN-JOBS §7).
+
+    The matching rule is load-bearing: the model may SELECT an answer from
+    the bank and reformat it to the field's type. It may never ORIGINATE
+    one. A question with no bank match interrupts the graph and asks.
+    """
+
+    __tablename__ = "answer_bank"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    key: Mapped[str] = mapped_column(String(60), index=True)
+    question_patterns: Mapped[list] = mapped_column(JSONType, default=list)
+    # VERBATIM as the user typed it — reformatting is an engine concern only.
+    value: Mapped[str] = mapped_column(Text, default="")
+    kind: Mapped[str] = mapped_column(String(20), default="text")
+    attested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # CTC et al.: masked in the UI, handled by the form-fill engine only,
+    # NEVER placed in an LLM prompt (README decision 5).
+    is_sensitive: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class SourceAccount(Base):
+    """Per user, per source. There is deliberately NO password column.
+
+    A password column would be read by the browser engine on every run,
+    which means it must be decryptable at rest by the running process -- at
+    which point 'encrypted' buys nothing against the realistic threat (this
+    repo has no auth; see DESIGN.md §12). A session cookie expires on its
+    own and can be revoked from the provider's side. A password cannot. The
+    asymmetry is the whole argument.
+    """
+
+    __tablename__ = "source_accounts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    source: Mapped[str] = mapped_column(String(40))  # linkedin | naukri | ...
+    auth_kind: Mapped[str] = mapped_column(String(20), default="none")
+    profile_dir: Mapped[str] = mapped_column(String(400), default="")
+    # MinIO key of the ENCRYPTED Playwright storage_state.json. A key, never
+    # the value: the blob lives in object storage because it can be large.
+    session_state_key: Mapped[str] = mapped_column(String(400), default="")
+    status: Mapped[str] = mapped_column(
+        String(20), default="never", index=True
+    )  # connected | expired | blocked | never
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    session_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    daily_budget_used: Mapped[int] = mapped_column(Integer, default=0)
+    budget_reset_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # §7 consent: accepted once, stored with its timestamp, on the record.
+    consent_accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        Index("ix_source_accounts_user_source", "user_id", "source", unique=True),
+    )
+
+
+class JobRun(Base):
+    """The durable queue + poll record (DESIGN-JOBS §10, §8).
+
+    Durable state lives in `applications.status` and THIS table. A worker
+    polls Postgres with SELECT ... FOR UPDATE SKIP LOCKED; Redis is only a
+    wake-up nudge (may be down: at most ~5 s of latency). Reconciler
+    re-queues rows stuck in `running` past `heartbeat_at`'s timeout.
+
+    The frontend polls GET /api/job-runs/{run_id} — returned fields are
+    `counts_per_source` and `errors`; search (Part 4) and apply (Part 6)
+    reuse this one runner shape, mirroring how `parse_status` already works
+    on Resume rather than inventing a second polling pattern.
+    """
+
+    __tablename__ = "job_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20))  # search | apply
+    # queued | running | done | failed — claimed via SKIP LOCKED (Part 4).
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
+    # What to run: {"profile_id": ...} for search, {"application_id": ...}
+    # for apply. JSONType so the two kinds share one table — the alternative,
+    # two queues, buys type purity at twice the polling code.
+    payload: Mapped[dict] = mapped_column(JSONType, default=dict)
+    counts_per_source: Mapped[dict] = mapped_column(JSONType, default=dict)
+    errors: Mapped[list] = mapped_column(JSONType, default=list)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
